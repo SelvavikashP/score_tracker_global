@@ -1339,8 +1339,10 @@ def staff_classroom_add_student(classroom_id):
             return redirect(url_for('staff_classroom_detail', classroom_id=classroom.id))
 
         # Enroll existing student without touching password
+        existing_mem = ClassroomMembership.find_one(classroom.id, existing_user.id)
+        was_active = bool(existing_mem and existing_mem.status == 'active')
         mem, created = ClassroomMembership.create_or_activate(classroom.id, existing_user.id)
-        if created or mem.status == 'active':
+        if not was_active:
             AuditLog.log(
                 event_type='STUDENT_ENROLLED',
                 description=f'Staff {staff.username} enrolled existing student {existing_user.email} into "{classroom.name}"',
@@ -1366,10 +1368,13 @@ def staff_classroom_add_student(classroom_id):
             flash(f'{existing_user.full_name or existing_user.username} is already enrolled in {classroom.name}.', 'info')
     else:
         # Provision new student account
-        username = norm_email.split('@')[0]
         # Ensure username uniqueness
-        if User.find_by_username(username):
-            username = f"{username}_{int(datetime.now().timestamp()) % 10000}"
+        uname_base = norm_email.split('@')[0]
+        username = uname_base
+        collision = 1
+        while User.find_by_username(username):
+            collision += 1
+            username = f"{uname_base}_{collision}"
 
         new_user = User.create({
             'email': raw_email,

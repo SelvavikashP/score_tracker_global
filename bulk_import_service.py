@@ -135,7 +135,7 @@ def parse_bulk_file(file_storage, staff_id, classroom_id):
         elif ext == 'csv':
             raw_records = _parse_csv_bytes(file_bytes)
         elif ext == 'txt':
-            text = file_bytes.decode('utf-8', errors='ignore')
+            text = file_bytes.decode('utf-8-sig', errors='ignore')
             lines = text.splitlines()
             for line in lines:
                 line = line.strip()

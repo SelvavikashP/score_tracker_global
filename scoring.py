@@ -58,7 +58,7 @@ def calculate_snapshot_score(rating, problems_solved, contests,
     delta_contests = max(0, contests_delta) * w.get("contest_delta_weight", 35.0)
     
     total = base_rating + base_problems + base_contests + delta_rating + delta_problems + delta_contests
-    return round(total, 1)
+    return round(max(0.0, total), 1)
 
 def compute_profile_score(profile, previous_snapshot=None, custom_weights=None):
     """

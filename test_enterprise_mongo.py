@@ -486,14 +486,17 @@ class TestMongoDBEnterpriseScoreTracker(unittest.TestCase):
         # Classroom export
         c_resp = self.client.get(f"/download/classroom/{classroom.id}")
         self.assertEqual(c_resp.status_code, 200)
+        c_resp.close()
 
         # Student export
         s_resp = self.client.get(f"/download/student/{student.id}")
         self.assertEqual(s_resp.status_code, 200)
+        s_resp.close()
 
         # User directory export
         u_resp = self.client.get("/admin/users/export")
         self.assertEqual(u_resp.status_code, 200)
+        u_resp.close()
 
     def test_12_session_inactivity_timeout(self):
         """Verify session timeout after 1 hour of inactivity."""
@@ -1153,6 +1156,39 @@ class TestMongoDBEnterpriseScoreTracker(unittest.TestCase):
                 with open(temp_cred_path, 'r', encoding='utf-8') as f:
                     data = json.load(f)
                 self.assertEqual(len(data['accounts']), 0)
+
+    def test_23_duplicate_enrollment_score_floor_and_bom_txt_import(self):
+        """Verify duplicate classroom add message, non-negative score floor, and UTF-8 BOM txt parsing."""
+        from scoring import calculate_snapshot_score
+        from werkzeug.datastructures import FileStorage
+
+        # 1. Score floor at 0.0 on negative rating delta
+        self.assertEqual(calculate_snapshot_score(0, 0, 0, rating_delta=-100, platform="AtCoder"), 0.0)
+
+        # 2. UTF-8 BOM .txt bulk import parsing
+        classroom = self.__class__.test_classroom
+        staff = User.find_by_id(classroom.staff_id)
+        bom_txt = ("\ufeffbom1_" + self.test_tag + "@university.edu\nbom2_" + self.test_tag + "@university.edu\n").encode("utf-8")
+        fs = FileStorage(stream=io.BytesIO(bom_txt), filename="bom_list.txt")
+        parsed, err = parse_bulk_file(fs, staff.id, classroom.id)
+        self.assertIsNone(err)
+        self.assertEqual(parsed['summary']['total_rows'], 2)
+        self.assertTrue(parsed['rows'][0]['email'].startswith('bom1_'))
+
+        # 3. Duplicate classroom enrollment shows 'already enrolled' instead of duplicate welcome
+        student = self.__class__.test_student
+        with self.client.session_transaction() as sess:
+            sess.clear()
+            sess['user_id'] = staff.id
+            sess['username'] = staff.username
+            sess['role'] = 'staff'
+
+        dup_resp = self.client.post(f'/staff/classroom/{classroom.id}/student/add', data={
+            'student_email': student.email,
+            'full_name': student.full_name
+        }, follow_redirects=True)
+        self.assertEqual(dup_resp.status_code, 200)
+        self.assertIn(b'is already enrolled in', dup_resp.data)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
