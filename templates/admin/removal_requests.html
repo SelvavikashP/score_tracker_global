@@ -36,15 +36,23 @@
                 <tr>
                     <td class="ps-3 text-muted small">{{ req.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
                     <td>
+                        {% if req.staff_member %}
                         <span class="fw-bold text-white">{{ req.staff_member.full_name or req.staff_member.username }}</span>
                         <div class="text-muted small">@{{ req.staff_member.username }}</div>
+                        {% else %}
+                        <span class="text-muted small">Deleted Staff</span>
+                        {% endif %}
                     </td>
                     <td>
+                        {% if req.student_member %}
                         <span class="fw-bold text-white">{{ req.student_member.full_name or req.student_member.username }}</span>
                         <div class="text-muted small">{{ req.student_member.email }}</div>
+                        {% else %}
+                        <span class="text-muted small">Deleted Student</span>
+                        {% endif %}
                     </td>
                     <td>
-                        <span class="badge bg-dark border border-secondary text-info">{{ req.classroom.name }}</span>
+                        <span class="badge bg-dark border border-secondary text-info">{{ req.classroom.name if req.classroom else 'Deleted Classroom' }}</span>
                     </td>
                     <td>
                         <span class="text-secondary small fst-italic">"{{ req.reason }}"</span>

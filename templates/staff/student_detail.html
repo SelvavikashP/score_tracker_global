@@ -13,15 +13,19 @@
         </div>
         <h1 class="fw-black mb-1 display-6">{{ student.full_name or student.username }}</h1>
         <p class="text-secondary small mb-0">
-            @{{ student.username }} &bull; {{ student.email }} 
+            @{{ student.username }} &bull; {{ student.email }}
+            {% if student.department %}&bull; Dept: <strong>{{ student.department }}</strong>{% endif %}
             {% if student.student_identifier %}&bull; ID: <strong>{{ student.student_identifier }}</strong>{% endif %}
         </p>
     </div>
     <div class="col-lg-5 text-lg-end">
         <div class="d-flex flex-wrap gap-2 justify-content-lg-end">
-            <a href="{{ url_for('staff_sync_student', student_id=student.id) }}" class="btn btn-outline-custom">
-                <i class="fas fa-sync-alt text-primary me-1"></i>Sync Stats
-            </a>
+            <form method="POST" action="{{ url_for('staff_sync_student', student_id=student.id) }}" class="d-inline">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="btn btn-outline-custom">
+                    <i class="fas fa-sync-alt text-primary me-1"></i>Sync Stats
+                </button>
+            </form>
             <a href="{{ url_for('download_student_report', student_id=student.id) }}" class="btn btn-outline-custom">
                 <i class="fas fa-file-excel text-success me-1"></i>Export (.xlsx)
             </a>
@@ -119,7 +123,7 @@
                 {% for s in snapshots %}
                 <tr>
                     <td class="ps-3">
-                        <span class="fw-bold text-white">{{ s.snapshot_date.strftime('%Y-%m-%d') }}</span>
+                        <span class="fw-bold text-white">{{ s.snapshot_date if s.snapshot_date is string else s.snapshot_date.strftime('%Y-%m-%d') }}</span>
                     </td>
                     <td>
                         <span class="badge-platform bg-platform-{{ s.platform.lower() }}">{{ s.platform }}</span>

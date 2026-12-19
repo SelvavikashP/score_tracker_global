@@ -1,22 +1,112 @@
-import os
+import csv
 import re
 import io
-import pandas as pd
-from datetime import datetime, timezone
+import openpyxl
 from werkzeug.security import generate_password_hash
 from models_mongo import (
     User, Classroom, ClassroomMembership, BulkImport,
-    AuditLog, normalize_email, utc_now
+    AdminNotification, normalize_email, utc_now
 )
 from config import Config
-from email_service import send_welcome_email, send_classroom_enrolled_email
+from email_service import (
+    send_welcome_email, send_classroom_enrolled_email,
+    send_new_user_admin_notification_email
+)
+from excel_utils import sanitize_excel_value, style_excel_sheet
 
 EMAIL_REGEX = re.compile(r'^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$')
+
 
 def is_valid_email(email):
     if not email or len(email) > 254:
         return False
     return bool(EMAIL_REGEX.match(email.strip()))
+
+
+def _extract_from_table(headers, raw_rows):
+    """Detects email, name, and student_identifier columns from tabular header/row lists."""
+    if not headers:
+        return []
+
+    col_map = {}
+    for idx, col in enumerate(headers):
+        c_clean = str(col or '').strip().lower().replace(' ', '_').replace('-', '_')
+        if c_clean in ('email', 'mail', 'student_email', 'email_address', 'e_mail'):
+            col_map['email'] = idx
+        elif c_clean in ('name', 'full_name', 'student_name', 'student'):
+            col_map['full_name'] = idx
+        elif c_clean in ('student_id', 'roll_no', 'roll_number', 'identifier', 'id_number', 'reg_no'):
+            col_map['student_identifier'] = idx
+
+    if 'email' not in col_map:
+        for idx in range(len(headers)):
+            sample = [
+                str(r[idx]).strip()
+                for r in raw_rows[:5]
+                if idx < len(r) and r[idx] is not None and str(r[idx]).strip()
+            ]
+            if any('@' in val and '.' in val for val in sample):
+                col_map['email'] = idx
+                break
+
+    if 'email' not in col_map:
+        col_map['email'] = 0
+
+    records = []
+    email_idx = col_map['email']
+    name_idx = col_map.get('full_name')
+    id_idx = col_map.get('student_identifier')
+
+    for row in raw_rows:
+        email_raw = row[email_idx] if email_idx < len(row) else ''
+        email_val = str(email_raw).strip() if email_raw is not None else ''
+        if email_val and email_val.lower() != 'nan':
+            name_raw = row[name_idx] if (name_idx is not None and name_idx < len(row)) else ''
+            name_val = str(name_raw).strip() if name_raw is not None else ''
+            if name_val.lower() == 'nan':
+                name_val = ''
+
+            id_raw = row[id_idx] if (id_idx is not None and id_idx < len(row)) else ''
+            id_val = str(id_raw).strip() if id_raw is not None else ''
+            if id_val.lower() == 'nan':
+                id_val = ''
+
+            records.append({
+                'email': email_val,
+                'full_name': name_val,
+                'student_identifier': id_val
+            })
+
+    return records
+
+
+def _parse_xlsx_bytes(file_bytes):
+    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+    try:
+        ws = wb.active
+        all_rows = [list(row) for row in ws.iter_rows(values_only=True)]
+    finally:
+        wb.close()
+    if not all_rows:
+        return []
+    headers = all_rows[0]
+    data_rows = all_rows[1:]
+    return _extract_from_table(headers, data_rows)
+
+
+def _parse_csv_bytes(file_bytes):
+    try:
+        text = file_bytes.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        text = file_bytes.decode('latin-1')
+    reader = csv.reader(io.StringIO(text))
+    all_rows = [row for row in reader if any(cell.strip() for cell in row)]
+    if not all_rows:
+        return []
+    headers = all_rows[0]
+    data_rows = all_rows[1:]
+    return _extract_from_table(headers, data_rows)
+
 
 def parse_bulk_file(file_storage, staff_id, classroom_id):
     """
@@ -26,8 +116,11 @@ def parse_bulk_file(file_storage, staff_id, classroom_id):
     """
     filename = file_storage.filename or "upload"
     ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
-    
-    if ext not in ('xlsx', 'csv', 'txt', 'xls'):
+
+    if ext == 'xls':
+        return None, "Legacy .xls format is not supported. Please upload an .xlsx, .csv, or .txt file."
+
+    if ext not in ('xlsx', 'csv', 'txt'):
         return None, "Unsupported file format. Please upload an .xlsx, .csv, or .txt file."
 
     file_bytes = file_storage.read()
@@ -37,15 +130,10 @@ def parse_bulk_file(file_storage, staff_id, classroom_id):
     raw_records = []
 
     try:
-        if ext in ('xlsx', 'xls'):
-            df = pd.read_excel(io.BytesIO(file_bytes))
-            raw_records = _extract_from_dataframe(df)
+        if ext == 'xlsx':
+            raw_records = _parse_xlsx_bytes(file_bytes)
         elif ext == 'csv':
-            try:
-                df = pd.read_csv(io.BytesIO(file_bytes), encoding='utf-8')
-            except Exception:
-                df = pd.read_csv(io.BytesIO(file_bytes), encoding='latin-1')
-            raw_records = _extract_from_dataframe(df)
+            raw_records = _parse_csv_bytes(file_bytes)
         elif ext == 'txt':
             text = file_bytes.decode('utf-8', errors='ignore')
             lines = text.splitlines()
@@ -158,57 +246,18 @@ def parse_bulk_file(file_storage, staff_id, classroom_id):
         'rows': staged_rows
     }, None
 
+
 def parse_and_stage_bulk_file(file_storage, staff_id, classroom_id):
     res, err = parse_bulk_file(file_storage, staff_id, classroom_id)
     if err:
         return None, err
     return BulkImport.find_by_import_id(res['import_id']), None
 
-def _extract_from_dataframe(df):
-    """Detects and extracts email, name, and student_id columns from pandas DataFrame."""
-    records = []
-    col_map = {}
-    for col in df.columns:
-        c_clean = str(col).strip().lower().replace(' ', '_').replace('-', '_')
-        if c_clean in ('email', 'mail', 'student_email', 'email_address', 'e_mail'):
-            col_map['email'] = col
-        elif c_clean in ('name', 'full_name', 'student_name', 'student'):
-            col_map['full_name'] = col
-        elif c_clean in ('student_id', 'roll_no', 'roll_number', 'identifier', 'id_number', 'reg_no'):
-            col_map['student_identifier'] = col
-
-    if 'email' not in col_map:
-        for col in df.columns:
-            sample = df[col].dropna().astype(str).head(5)
-            if any('@' in val and '.' in val for val in sample):
-                col_map['email'] = col
-                break
-
-    if 'email' not in col_map:
-        if len(df.columns) > 0:
-            col_map['email'] = df.columns[0]
-
-    for _, row in df.iterrows():
-        email_val = str(row.get(col_map.get('email'), '')).strip()
-        if email_val and email_val.lower() != 'nan':
-            name_val = str(row.get(col_map.get('full_name'), '')).strip() if 'full_name' in col_map else ''
-            if name_val.lower() == 'nan':
-                name_val = ''
-            id_val = str(row.get(col_map.get('student_identifier'), '')).strip() if 'student_identifier' in col_map else ''
-            if id_val.lower() == 'nan':
-                id_val = ''
-            records.append({
-                'email': email_val,
-                'full_name': name_val,
-                'student_identifier': id_val
-            })
-
-    return records
 
 def execute_bulk_enrollment(staging_doc, staff, classroom):
     """
     Executes staged records:
-    1. Provisions new student accounts with default password Student@123
+    1. Provisions new student accounts with default password
     2. Enrolls existing students (passwords untouched)
     3. Dispatches welcome/enrollment emails
     4. Generates Excel summary result
@@ -247,6 +296,7 @@ def execute_bulk_enrollment(staging_doc, staff, classroom):
                 'full_name': name or candidate_uname,
                 'student_identifier': identifier or None,
                 'password_hash': generate_password_hash(Config.DEFAULT_STUDENT_PASSWORD),
+                'raw_password': Config.DEFAULT_STUDENT_PASSWORD,
                 'role': 'student',
                 'is_active': True,
                 'is_email_verified': True,
@@ -257,6 +307,33 @@ def execute_bulk_enrollment(staging_doc, staff, classroom):
             ClassroomMembership.create_or_activate(classroom.id, student.id)
             created_count += 1
             action_taken = f"Account created with initial password '{Config.DEFAULT_STUDENT_PASSWORD}' and enrolled"
+
+            # Notify Admin (In-app + Email for small batches)
+            try:
+                staff_label = f"Staff @{staff.username}" if staff else "Bulk Import"
+                AdminNotification.create(
+                    user_id=student.id,
+                    username=student.username,
+                    full_name=student.full_name or student.username,
+                    email=student.email,
+                    role='student',
+                    account_source='bulk_import',
+                    created_by_name=staff_label
+                )
+                if created_count <= 10:
+                    admins = User.find_all({'role': 'admin'})
+                    admin_email = admins[0].email if admins else Config.INITIAL_ADMIN_EMAIL
+                    send_new_user_admin_notification_email(
+                        admin_email=admin_email,
+                        new_user_name=student.full_name or student.username,
+                        new_user_username=student.username,
+                        new_user_email=student.email,
+                        new_user_role='student',
+                        account_source='bulk_import',
+                        created_by_name=staff_label
+                    )
+            except Exception:
+                pass
 
             # Dispatch Welcome Email
             try:
@@ -347,6 +424,7 @@ def execute_bulk_enrollment(staging_doc, staff, classroom):
     excel_bytes = generate_bulk_result_excel(staging_doc, classroom.name, processed_rows=processed_rows)
     return completion_summary, excel_bytes
 
+
 def confirm_and_process_bulk_import(import_id, staff_id, classroom_id):
     staged = BulkImport.find_by_import_id(import_id)
     if not staged:
@@ -356,26 +434,36 @@ def confirm_and_process_bulk_import(import_id, staff_id, classroom_id):
     summary, _ = execute_bulk_enrollment(staged, staff, classroom)
     return summary, None
 
+
 def generate_bulk_result_excel(staging_doc, classroom_name="Classroom", processed_rows=None):
     """Generates an Excel workbook byte array containing the results of a bulk import."""
     rows_to_export = processed_rows or staging_doc.rows or []
-    data = []
-    for r in rows_to_export:
-        data.append({
-            "Row #": r.get('row_num'),
-            "Email Address": r.get('email'),
-            "Full Name": r.get('full_name', ''),
-            "Student ID / Roll No": r.get('student_identifier', ''),
-            "Status": r.get('status_label', r.get('status')),
-            "Action Taken": r.get('action_taken', r.get('description', ''))
-        })
+    headers = [
+        "Row #", "Email Address", "Full Name",
+        "Student ID / Roll No", "Status", "Action Taken"
+    ]
 
-    df = pd.DataFrame(data)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Import Results"
+    ws.append(headers)
+
+    for r in rows_to_export:
+        ws.append([
+            r.get('row_num'),
+            sanitize_excel_value(r.get('email', '')),
+            sanitize_excel_value(r.get('full_name', '')),
+            sanitize_excel_value(r.get('student_identifier', '')),
+            sanitize_excel_value(r.get('status_label', r.get('status', ''))),
+            sanitize_excel_value(r.get('action_taken', r.get('description', '')))
+        ])
+
+    style_excel_sheet(ws)
     output = io.BytesIO()
-    with pd.ExcelWriter(output, engine='openpyxl') as writer:
-        df.to_excel(writer, index=False, sheet_name='Import Results')
+    wb.save(output)
     output.seek(0)
     return output.getvalue()
+
 
 def generate_bulk_import_result_excel(import_id):
     staged = BulkImport.find_by_import_id(import_id)

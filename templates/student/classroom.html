@@ -12,7 +12,7 @@
             <span class="badge bg-info-subtle text-info fw-bold px-3 py-1 rounded-pill">Classroom Standings</span>
         </div>
         <h1 class="fw-black mb-1 display-6">{{ classroom.name }}</h1>
-        <p class="text-secondary small mb-0">Instructor: <strong>{{ classroom.staff.full_name or classroom.staff.username }}</strong> &bull; {{ student_scores|length }} Active Classmates</p>
+        <p class="text-secondary small mb-0">Instructor: <strong>{{ (classroom.staff.full_name or classroom.staff.username) if classroom.staff else 'Faculty' }}</strong> &bull; {{ student_scores|length }} Active Classmates</p>
     </div>
     <div class="col-lg-5 text-lg-end">
         <a href="{{ url_for('download_classroom_report', classroom_id=classroom.id) }}" class="btn btn-outline-custom">
@@ -55,9 +55,9 @@
                         <div class="rank-badge rank-default">#{{ loop.index }}</div>
                         {% endif %}
                     </td>
-                    <td>
+                    <td class="text-nowrap">
                         <div class="d-flex align-items-center gap-3">
-                            <div style="width: 38px; height: 38px; border-radius: 8px; background: linear-gradient(135deg, rgba(59, 130, 246, 0.2), rgba(139, 92, 246, 0.2)); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: center; font-weight: 800; color: #fff;">
+                            <div class="flex-shrink-0" style="width: 38px; height: 38px; min-width: 38px; border-radius: 10px; background: linear-gradient(135deg, rgba(59, 130, 246, 0.2), rgba(139, 92, 246, 0.2)); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: center; font-weight: 800; color: #fff;">
                                 {{ classmate.full_name[0].upper() if classmate.full_name else classmate.username[0].upper() }}
                             </div>
                             <div>

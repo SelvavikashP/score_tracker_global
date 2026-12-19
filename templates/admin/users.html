@@ -54,9 +54,9 @@
             <tbody>
                 {% for u in users %}
                 <tr class="user-row" data-role="{{ u.role }}" data-search="{{ u.full_name|lower if u.full_name else '' }} {{ u.username|lower }} {{ u.email|lower }} {{ u.student_identifier|lower if u.student_identifier else '' }}">
-                    <td class="ps-3">
+                    <td class="ps-3 text-nowrap">
                         <div class="d-flex align-items-center gap-3">
-                            <div style="width: 36px; height: 36px; border-radius: 8px; background: linear-gradient(135deg, rgba(59, 130, 246, 0.2), rgba(139, 92, 246, 0.2)); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: center; font-weight: 800; color: #fff;">
+                            <div class="flex-shrink-0" style="width: 36px; height: 36px; min-width: 36px; border-radius: 10px; background: linear-gradient(135deg, rgba(59, 130, 246, 0.2), rgba(139, 92, 246, 0.2)); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: center; font-weight: 800; color: #fff;">
                                 {{ u.full_name[0].upper() if u.full_name else u.username[0].upper() }}
                             </div>
                             <div>
@@ -65,24 +65,24 @@
                             </div>
                         </div>
                     </td>
-                    <td><span class="text-secondary small font-monospace">{{ u.email }}</span></td>
-                    <td>
+                    <td class="text-nowrap"><span class="text-secondary small font-monospace">{{ u.email }}</span></td>
+                    <td class="text-nowrap">
                         <span class="badge-role badge-role-{{ u.role }}">{{ u.role }}</span>
                     </td>
-                    <td>
+                    <td class="text-nowrap">
                         {% if u.is_active %}
                         <span class="badge bg-success-subtle text-success small"><i class="fas fa-check-circle me-1"></i>Active</span>
                         {% else %}
                         <span class="badge bg-danger-subtle text-danger small"><i class="fas fa-ban me-1"></i>Deactivated</span>
                         {% endif %}
                     </td>
-                    <td>
+                    <td class="text-nowrap">
                         <span class="badge bg-dark border border-secondary text-secondary">
                             {{ u.student_identifier or 'N/A' }}
                         </span>
                     </td>
-                    <td class="text-muted small">{{ u.created_at.strftime('%Y-%m-%d') if u.created_at else 'N/A' }}</td>
-                    <td class="text-end pe-3">
+                    <td class="text-muted small text-nowrap">{{ u.created_at.strftime('%Y-%m-%d') if u.created_at else 'N/A' }}</td>
+                    <td class="text-end pe-3 text-nowrap">
                         <div class="d-inline-flex gap-1">
                             <!-- View Login & Auth Details Button -->
                             <button type="button" class="btn btn-sm btn-outline-custom" data-bs-toggle="modal" data-bs-target="#viewUserModal{{ u.id }}" title="View Login &amp; Security Profile">
@@ -96,9 +96,11 @@
 
                             <!-- Toggle Status Button (Deactivate / Activate) -->
                             {% if u.id != session.get('user_id') %}
-                            <a href="{{ url_for('admin_toggle_user_status', user_id=u.id) }}" class="btn btn-sm btn-outline-custom {{ 'text-warning' if u.is_active else 'text-success' }}" title="{{ 'Deactivate Account' if u.is_active else 'Activate Account' }}">
-                                <i class="fas {{ 'fa-ban' if u.is_active else 'fa-check' }}"></i>
-                            </a>
+                            <form method="POST" action="{{ url_for('admin_toggle_user_status', user_id=u.id) }}" class="d-inline">
+                                <button type="submit" class="btn btn-sm btn-outline-custom {{ 'text-warning' if u.is_active else 'text-success' }}" title="{{ 'Deactivate Account' if u.is_active else 'Activate Account' }}">
+                                    <i class="fas {{ 'fa-ban' if u.is_active else 'fa-check' }}"></i>
+                                </button>
+                            </form>
 
                             <!-- Delete User Permanently from DB Button -->
                             <button type="button" class="btn btn-sm btn-outline-custom text-danger" data-bs-toggle="modal" data-bs-target="#deleteUserModal{{ u.id }}" title="Permanently Delete User from Database">
@@ -152,10 +154,14 @@
                                         <div class="text-white font-monospace mt-1">{{ u.email }}</div>
                                     </div>
                                     <div class="col-6">
-                                        <div class="text-muted small fw-bold text-uppercase">Student ID / Roll No</div>
-                                        <div class="text-white mt-1">{{ u.student_identifier or 'N/A' }}</div>
+                                        <div class="text-muted small fw-bold text-uppercase">Department</div>
+                                        <div class="text-white mt-1">{{ u.department or 'N/A' }}</div>
                                     </div>
                                     <div class="col-6">
+                                        <div class="text-muted small fw-bold text-uppercase">User / Roll ID</div>
+                                        <div class="text-white mt-1">{{ u.student_identifier or 'N/A' }}</div>
+                                    </div>
+                                    <div class="col-12">
                                         <div class="text-muted small fw-bold text-uppercase">Email Verified</div>
                                         <div class="text-white mt-1">
                                             {% if u.is_email_verified %}
@@ -286,11 +292,10 @@
             <form method="POST" action="{{ url_for('admin_create_user') }}">
                 <div class="modal-body p-4">
                     <div class="mb-3">
-                        <label for="modalRole" class="form-label">Account Role</label>
+                        <label for="modalRole" class="form-label">Account Role (Staff or Student Only)</label>
                         <select class="form-select" id="modalRole" name="role" required onchange="toggleAdminStudentId(this.value)">
                             <option value="staff" selected>Faculty / Staff</option>
                             <option value="student">Student</option>
-                            <option value="admin">Administrator</option>
                         </select>
                     </div>
 
@@ -304,9 +309,14 @@
                         <input type="text" class="form-control" id="modalUsername" name="username" placeholder="e.g. j_doe" required>
                     </div>
 
-                    <div class="mb-3" id="adminStudentIdGroup" style="display: none;">
-                        <label for="modalStudentId" class="form-label">Student ID / Roll No. (Optional)</label>
-                        <input type="text" class="form-control" id="modalStudentId" name="student_identifier" placeholder="e.g. 2026-CS-042">
+                    <div class="mb-3">
+                        <label for="modalDepartment" class="form-label">Department (Optional)</label>
+                        <input type="text" class="form-control" id="modalDepartment" name="department" placeholder="e.g. Computer Science &amp; Engineering">
+                    </div>
+
+                    <div class="mb-3" id="adminStudentIdGroup">
+                        <label for="modalStudentId" class="form-label" id="modalIdLabel">Staff / Faculty ID (Optional)</label>
+                        <input type="text" class="form-control" id="modalStudentId" name="student_identifier" placeholder="e.g. FAC-CS-108">
                     </div>
 
                     <div class="mb-3">
@@ -339,9 +349,16 @@
 {% block scripts %}
 <script>
     function toggleAdminStudentId(role) {
-        const group = document.getElementById('adminStudentIdGroup');
-        if (group) {
-            group.style.display = (role === 'student') ? 'block' : 'none';
+        const label = document.getElementById('modalIdLabel');
+        const input = document.getElementById('modalStudentId');
+        if (label && input) {
+            if (role === 'student') {
+                label.textContent = 'Student ID / Roll No. (Optional)';
+                input.placeholder = 'e.g. 2026-CS-042';
+            } else {
+                label.textContent = 'Staff / Faculty ID (Optional)';
+                input.placeholder = 'e.g. FAC-CS-108';
+            }
         }
     }
 

@@ -16,9 +16,12 @@
     </div>
     <div class="col-lg-6 text-lg-end">
         <div class="d-flex flex-wrap gap-2 justify-content-lg-end">
-            <a href="{{ url_for('staff_sync_classroom', classroom_id=classroom.id) }}" class="btn btn-outline-custom" title="Synchronize all platform stats for students in this class">
-                <i class="fas fa-sync-alt text-primary"></i>Sync Class
-            </a>
+            <form method="POST" action="{{ url_for('staff_sync_classroom', classroom_id=classroom.id) }}" class="d-inline">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="btn btn-outline-custom" title="Synchronize all platform stats for students in this class">
+                    <i class="fas fa-sync-alt text-primary"></i>Sync Class
+                </button>
+            </form>
             <a href="{{ url_for('staff_classroom_leaderboard', classroom_id=classroom.id) }}" class="btn btn-outline-custom" title="View Classroom Leaderboard">
                 <i class="fas fa-trophy text-warning"></i>Leaderboard
             </a>
@@ -34,6 +37,93 @@
         </div>
     </div>
 </div>
+
+<!-- Share Classroom Banner (Room Name, Room Code & Join Link) -->
+<div class="glass-card p-3 p-md-4 mb-4" style="border-left: 4px solid #10b981;">
+    <div class="d-flex flex-column flex-lg-row justify-content-between align-items-lg-center gap-3">
+        <div>
+            <h5 class="fw-bold text-white mb-1"><i class="fas fa-share-nodes text-success me-2"></i>Share Classroom with Students</h5>
+            <div class="d-flex flex-wrap align-items-center gap-2 small text-secondary mt-2">
+                <span>Room Name: <strong class="text-white">{{ classroom.name }}</strong></span>
+                <span class="text-muted">&bull;</span>
+                <span>Room Code: <code class="px-2 py-1 rounded bg-dark text-info fw-bold" id="shareRoomCode">{{ classroom.room_code }}</code></span>
+                <span class="text-muted">&bull;</span>
+                <span>Join Link: <a href="{{ url_for('classroom_join_view', token=classroom.room_code) }}" class="text-primary text-decoration-none font-monospace" id="shareJoinLink">{{ url_for('classroom_join_view', token=classroom.room_code, _external=True) }}</a></span>
+            </div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <button type="button" class="btn btn-sm btn-outline-custom" onclick="copyTextWithFeedback('{{ classroom.room_code }}', this)">
+                <i class="fas fa-copy text-info me-1"></i>Copy Code
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-custom" onclick="copyTextWithFeedback('{{ url_for('classroom_join_view', token=classroom.room_code, _external=True) }}', this)">
+                <i class="fas fa-link text-primary me-1"></i>Copy Link
+            </button>
+            <button type="button" class="btn btn-sm btn-success" onclick="copyFullClassShare(this)">
+                <i class="fas fa-share-from-square me-1"></i>Copy All Details
+            </button>
+        </div>
+    </div>
+</div>
+
+{% if pending_join_requests and pending_join_requests|length > 0 %}
+<!-- Pending Student Join Requests -->
+<div class="glass-card p-4 mb-4" style="border-left: 4px solid #06b6d4;">
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <div>
+            <h5 class="fw-bold text-white mb-0">
+                <i class="fas fa-user-clock text-info me-2"></i>Pending Join Requests ({{ pending_join_requests|length }})
+            </h5>
+            <small class="text-secondary">Students waiting for your approval to join {{ classroom.name }}</small>
+        </div>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-custom align-middle mb-0">
+            <thead>
+                <tr>
+                    <th class="ps-3">Requested</th>
+                    <th>Student</th>
+                    <th>Note</th>
+                    <th class="text-end pe-3">Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for jr in pending_join_requests %}
+                <tr>
+                    <td class="ps-3 text-muted small">{{ jr.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+                    <td>
+                        {% if jr.student %}
+                        <span class="fw-bold text-white">{{ jr.student.full_name or jr.student.username }}</span>
+                        <div class="text-muted small">@{{ jr.student.username }} &bull; {{ jr.student.email }}</div>
+                        {% else %}
+                        <span class="text-muted small">Unknown Student</span>
+                        {% endif %}
+                    </td>
+                    <td class="text-secondary small fst-italic">{{ jr.message or '—' }}</td>
+                    <td class="text-end pe-3">
+                        <div class="d-inline-flex gap-2">
+                            <form method="POST" action="{{ url_for('staff_handle_join_request', request_id=jr.id) }}" class="d-inline">
+                                <input type="hidden" name="action" value="approve">
+                                <input type="hidden" name="next" value="{{ url_for('staff_classroom_detail', classroom_id=classroom.id) }}">
+                                <button type="submit" class="btn btn-sm btn-success">
+                                    <i class="fas fa-check me-1"></i>Accept
+                                </button>
+                            </form>
+                            <form method="POST" action="{{ url_for('staff_handle_join_request', request_id=jr.id) }}" class="d-inline">
+                                <input type="hidden" name="action" value="reject">
+                                <input type="hidden" name="next" value="{{ url_for('staff_classroom_detail', classroom_id=classroom.id) }}">
+                                <button type="submit" class="btn btn-sm btn-outline-custom text-danger">
+                                    <i class="fas fa-times me-1"></i>Decline
+                                </button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
 
 <!-- Enrollment Action Banner -->
 <div class="glass-card p-3 p-md-4 mb-4" style="background: linear-gradient(135deg, rgba(30, 41, 59, 0.7), rgba(15, 23, 42, 0.8)); border-left: 4px solid #3b82f6;">
@@ -82,9 +172,9 @@
                 {% for item in students_data %}
                 {% set s = item.student %}
                 <tr class="roster-row" data-search="{{ s.full_name|lower }} {{ s.username|lower }} {{ s.email|lower }} {{ s.student_identifier|lower if s.student_identifier else '' }}">
-                    <td class="ps-3">
+                    <td class="ps-3 text-nowrap">
                         <div class="d-flex align-items-center gap-3">
-                            <div style="width: 36px; height: 36px; border-radius: 8px; background: linear-gradient(135deg, rgba(59, 130, 246, 0.2), rgba(139, 92, 246, 0.2)); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: center; font-weight: 800; color: #fff;">
+                            <div class="flex-shrink-0" style="width: 36px; height: 36px; min-width: 36px; border-radius: 10px; background: linear-gradient(135deg, rgba(59, 130, 246, 0.2), rgba(139, 92, 246, 0.2)); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: center; font-weight: 800; color: #fff;">
                                 {{ s.full_name[0].upper() if s.full_name else s.username[0].upper() }}
                             </div>
                             <div>
@@ -95,10 +185,10 @@
                             </div>
                         </div>
                     </td>
-                    <td>
+                    <td class="text-nowrap">
                         <span class="text-white small">{{ s.email }}</span>
                     </td>
-                    <td>
+                    <td class="text-nowrap">
                         <span class="badge bg-dark border border-secondary text-secondary">
                             {{ s.student_identifier or 'None' }}
                         </span>
@@ -125,9 +215,12 @@
                             <a href="{{ url_for('staff_student_detail', student_id=s.id) }}" class="btn btn-sm btn-outline-custom" title="View Full Performance &amp; Snapshots">
                                 <i class="fas fa-chart-line text-primary"></i>
                             </a>
-                            <a href="{{ url_for('staff_sync_student', student_id=s.id) }}" class="btn btn-sm btn-outline-custom" title="Sync Student Stats">
-                                <i class="fas fa-sync-alt text-info"></i>
-                            </a>
+                            <form method="POST" action="{{ url_for('staff_sync_student', student_id=s.id) }}" class="d-inline">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <button type="submit" class="btn btn-sm btn-outline-custom" title="Sync Student Stats">
+                                    <i class="fas fa-sync-alt text-info"></i>
+                                </button>
+                            </form>
                             <button type="button" class="btn btn-sm btn-outline-custom text-danger" title="Request Student Removal" data-bs-toggle="modal" data-bs-target="#removalModal{{ s.id }}">
                                 <i class="fas fa-user-minus"></i>
                             </button>
@@ -340,6 +433,26 @@
 <script>
     let activeImportId = null;
 
+    function copyTextWithFeedback(text, btn) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(() => {
+                const orig = btn.innerHTML;
+                btn.innerHTML = '<i class="fas fa-check text-success me-1"></i>Copied';
+                setTimeout(() => { btn.innerHTML = orig; }, 1600);
+            });
+        } else {
+            window.prompt('Copy:', text);
+        }
+    }
+
+    function copyFullClassShare(btn) {
+        const roomName = {{ classroom.name | tojson }};
+        const roomCode = {{ classroom.room_code | tojson }};
+        const joinLink = {{ url_for('classroom_join_view', token=classroom.room_code, _external=True) | tojson }};
+        const msg = `Join Classroom: ${roomName}\nRoom Name: ${roomName}\nRoom Code: ${roomCode}\nJoin Link: ${joinLink}`;
+        copyTextWithFeedback(msg, btn);
+    }
+
     // Roster search filter
     document.addEventListener('DOMContentLoaded', () => {
         const searchInput = document.getElementById('rosterSearch');
@@ -378,8 +491,10 @@
         formData.append('file', fileInput.files[0]);
 
         try {
+            const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
             const resp = await fetch("{{ url_for('staff_classroom_bulk_upload_preview', classroom_id=classroom.id) }}", {
                 method: 'POST',
+                headers: { 'X-CSRFToken': csrfToken },
                 body: formData
             });
             const data = await resp.json();
@@ -437,13 +552,30 @@
             }
 
             const tr = document.createElement('tr');
-            tr.innerHTML = `
-                <td>${r.row_num}</td>
-                <td><code class="text-white">${r.email}</code></td>
-                <td>${r.full_name || '—'}</td>
-                <td>${r.student_identifier || '—'}</td>
-                <td>${statusBadge}</td>
-            `;
+
+            const tdNum = document.createElement('td');
+            tdNum.textContent = String(r.row_num ?? '');
+            tr.appendChild(tdNum);
+
+            const tdEmail = document.createElement('td');
+            const codeEmail = document.createElement('code');
+            codeEmail.className = 'text-white';
+            codeEmail.textContent = r.email || '';
+            tdEmail.appendChild(codeEmail);
+            tr.appendChild(tdEmail);
+
+            const tdName = document.createElement('td');
+            tdName.textContent = r.full_name || '—';
+            tr.appendChild(tdName);
+
+            const tdId = document.createElement('td');
+            tdId.textContent = r.student_identifier || '—';
+            tr.appendChild(tdId);
+
+            const tdStatus = document.createElement('td');
+            tdStatus.innerHTML = statusBadge;
+            tr.appendChild(tdStatus);
+
             tbody.appendChild(tr);
         });
     }
@@ -456,9 +588,13 @@
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Provisioning &amp; Enrolling...';
 
         try {
+            const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
             const resp = await fetch("{{ url_for('staff_classroom_bulk_upload_confirm', classroom_id=classroom.id) }}", {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': csrfToken
+                },
                 body: JSON.stringify({ import_id: activeImportId })
             });
             const data = await resp.json();

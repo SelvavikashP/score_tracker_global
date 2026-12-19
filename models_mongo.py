@@ -4,11 +4,13 @@ import re
 from datetime import datetime, timezone, timedelta, date
 from bson.objectid import ObjectId
 from werkzeug.security import generate_password_hash, check_password_hash
-from pymongo import DESCENDING, ASCENDING
+from pymongo import DESCENDING, ASCENDING, ReturnDocument
 from mongo_db import (
     get_users_col, get_classrooms_col, get_memberships_col,
     get_profiles_col, get_snapshots_col, get_removal_requests_col,
-    get_audit_logs_col, get_password_resets_col, get_bulk_imports_col
+    get_audit_logs_col, get_password_resets_col, get_bulk_imports_col,
+    get_join_requests_col, get_admin_notifications_col,
+    record_local_credential, sync_local_credential_metadata, remove_local_credential
 )
 from config import Config
 
@@ -60,6 +62,7 @@ class User:
         self.email_normalized = doc.get('email_normalized', normalize_email(self.email))
         self.username = doc.get('username', '')
         self.full_name = doc.get('full_name', '')
+        self.department = doc.get('department', '') or ''
         self.student_identifier = doc.get('student_identifier')
         self.password_hash = doc.get('password_hash', '')
         self.role = doc.get('role', 'student')
@@ -98,6 +101,7 @@ class User:
                 'updated_at': self.updated_at
             }}
         )
+        record_local_credential(self, raw_password=new_password, event='password_updated')
 
     def update_last_login(self):
         self.last_login_at = utc_now()
@@ -150,6 +154,10 @@ class User:
     def get_profiles(self):
         return PlatformProfile.find_by_user_id(self.id)
 
+    @property
+    def platform_profiles_count(self):
+        return get_profiles_col().count_documents({'user_id': self.id})
+
     def get_classrooms(self):
         memberships = ClassroomMembership.find_by_student_id(self.id, status='active')
         classrooms = []
@@ -173,6 +181,7 @@ class User:
         if include_private:
             data.update({
                 "email": self.email,
+                "department": self.department,
                 "student_identifier": self.student_identifier,
                 "last_login_at": self.last_login_at.strftime("%Y-%m-%d %H:%M:%S") if self.last_login_at else None
             })
@@ -226,16 +235,26 @@ class User:
     @classmethod
     def create(cls, data):
         col = get_users_col()
+        role = (data.get('role') or 'student').strip().lower()
+        if role not in ('student', 'staff', 'admin'):
+            raise ValueError(f"Unsupported role '{role}'. Only 'staff' and 'student' accounts can be created.")
+        if role == 'admin' and col.count_documents({'role': 'admin'}) >= 1:
+            raise ValueError("Only one Administrator account is allowed. New accounts can only be created for Staff or Students.")
+
         raw_email = data.get('email', '').strip()
         norm_email = normalize_email(raw_email)
+        raw_password = data.get('raw_password')
+        if not data.get('password_hash') and raw_password is None:
+            raw_password = Config.DEFAULT_STUDENT_PASSWORD
         doc = {
             'email': raw_email,
             'email_normalized': norm_email,
             'username': data.get('username', raw_email.split('@')[0]),
             'full_name': data.get('full_name') or data.get('username', ''),
+            'department': (data.get('department') or '').strip(),
             'student_identifier': data.get('student_identifier'),
-            'password_hash': data.get('password_hash') or generate_password_hash(Config.DEFAULT_STUDENT_PASSWORD),
-            'role': data.get('role', 'student'),
+            'password_hash': data.get('password_hash') or generate_password_hash(raw_password),
+            'role': role,
             'is_active': data.get('is_active', True),
             'is_email_verified': data.get('is_email_verified', True),
             'must_change_password': data.get('must_change_password', False),
@@ -248,12 +267,14 @@ class User:
         }
         res = col.insert_one(doc)
         doc['_id'] = res.inserted_id
+        record_local_credential(doc, raw_password=raw_password, event='account_created')
         return cls(doc)
 
     @classmethod
     def update_by_id(cls, user_id, update_fields):
         update_fields['updated_at'] = utc_now()
         get_users_col().update_one({'_id': to_object_id(user_id)}, {'$set': update_fields})
+        sync_local_credential_metadata(user_id, update_fields)
 
     @classmethod
     def delete_by_id(cls, user_id):
@@ -264,22 +285,51 @@ class User:
         get_profiles_col().delete_many({'user_id': uid})
         get_snapshots_col().delete_many({'user_id': uid})
         get_removal_requests_col().delete_many({'$or': [{'student_id': uid}, {'staff_id': uid}]})
+        remove_local_credential(user_id)
 
 # =============================================================================
 # CLASSROOM MODEL & REPOSITORY
 # =============================================================================
 class Classroom:
+    ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
     def __init__(self, doc):
         self._doc = doc or {}
         self._id = doc.get('_id')
         self.id = str(self._id) if self._id is not None else None
         self.name = doc.get('name', '')
         self.description = doc.get('description', '')
+        self.room_code = (doc.get('room_code') or '').strip().upper()
         self.staff_id = str(doc.get('staff_id', ''))
         self.status = doc.get('status', 'active')
         self.created_at = doc.get('created_at', utc_now())
         self.updated_at = doc.get('updated_at', utc_now())
         self.archived_at = doc.get('archived_at')
+
+    @classmethod
+    def generate_unique_room_code(cls, length=6):
+        col = get_classrooms_col()
+        for _ in range(25):
+            code = ''.join(secrets.choice(cls.ROOM_CODE_ALPHABET) for _ in range(length))
+            if not col.find_one({'room_code': code}):
+                return code
+        return secrets.token_hex(4).upper()
+
+    def ensure_room_code(self):
+        if self.room_code:
+            return self.room_code
+        code = self.generate_unique_room_code()
+        self.room_code = code
+        if self._id is not None:
+            get_classrooms_col().update_one(
+                {'_id': self._id},
+                {'$set': {'room_code': code, 'updated_at': utc_now()}}
+            )
+        return code
+
+    @property
+    def invite_token(self):
+        return self.ensure_room_code()
 
     def active_students_count(self):
         return get_memberships_col().count_documents({
@@ -289,6 +339,10 @@ class Classroom:
 
     def get_staff(self):
         return User.find_by_id(self.staff_id)
+
+    @property
+    def staff(self):
+        return self.get_staff()
 
     def get_memberships(self, status='active'):
         return ClassroomMembership.find_by_classroom_id(self.id, status=status)
@@ -330,10 +384,33 @@ class Classroom:
         return get_classrooms_col().count_documents(filter_dict or {})
 
     @classmethod
-    def create(cls, name, staff_id, description=""):
+    def find_by_room_code(cls, room_code):
+        if not room_code:
+            return None
+        code = room_code.strip().upper()
+        doc = get_classrooms_col().find_one({'room_code': code, 'status': 'active'})
+        return cls(doc) if doc else None
+
+    @classmethod
+    def find_by_name(cls, room_name):
+        if not room_name:
+            return []
+        cleaned = room_name.strip()
+        pattern = re.compile(re.escape(cleaned), re.IGNORECASE)
+        return [
+            cls(d)
+            for d in get_classrooms_col().find({'name': pattern, 'status': 'active'}).sort('created_at', DESCENDING)
+        ]
+
+    @classmethod
+    def create(cls, name, staff_id, description="", room_code=None):
+        clean_code = (room_code or '').strip().upper()
+        if not clean_code:
+            clean_code = cls.generate_unique_room_code()
         doc = {
             'name': name.strip(),
             'description': description.strip(),
+            'room_code': clean_code,
             'staff_id': str(staff_id),
             'status': 'active',
             'created_at': utc_now(),
@@ -350,6 +427,7 @@ class Classroom:
         get_classrooms_col().delete_one({'_id': to_object_id(classroom_id)})
         get_memberships_col().delete_many({'classroom_id': cid})
         get_removal_requests_col().delete_many({'classroom_id': cid})
+        get_join_requests_col().delete_many({'classroom_id': cid})
 
 # =============================================================================
 # CLASSROOM MEMBERSHIP MODEL & REPOSITORY
@@ -452,6 +530,10 @@ class PlatformProfile:
         self.sync_status = doc.get('sync_status', 'pending')
         self.sync_error = doc.get('sync_error')
 
+    @property
+    def user(self):
+        return User.find_by_id(self.user_id)
+
     def to_dict(self):
         return {
             "id": self.id,
@@ -512,7 +594,7 @@ class PlatformProfile:
             {'user_id': uid, 'platform': platform},
             {'$set': doc},
             upsert=True,
-            return_document=True
+            return_document=ReturnDocument.AFTER
         )
         return cls(res or doc)
 
@@ -578,7 +660,7 @@ class PerformanceSnapshot:
             {'user_id': doc['user_id'], 'platform': doc['platform'], 'snapshot_date': doc['snapshot_date']},
             {'$set': doc},
             upsert=True,
-            return_document=True
+            return_document=ReturnDocument.AFTER
         )
         return cls(res or doc)
 
@@ -823,3 +905,180 @@ class BulkImport:
         if additional_fields:
             data.update(additional_fields)
         get_bulk_imports_col().update_one({'import_id': import_id}, {'$set': data})
+
+
+# =============================================================================
+# CLASSROOM JOIN REQUEST MODEL & REPOSITORY
+# =============================================================================
+class ClassroomJoinRequest:
+    def __init__(self, doc):
+        self._doc = doc or {}
+        self._id = doc.get('_id')
+        self.id = str(self._id) if self._id is not None else None
+        self.classroom_id = str(doc.get('classroom_id', ''))
+        self.student_id = str(doc.get('student_id', ''))
+        self.staff_id = str(doc.get('staff_id', ''))
+        self.message = doc.get('message', '')
+        self.status = doc.get('status', 'pending')  # 'pending', 'approved', 'rejected'
+        self.reviewed_by_id = str(doc.get('reviewed_by_id', '')) if doc.get('reviewed_by_id') else None
+        self.reviewed_at = doc.get('reviewed_at')
+        self.created_at = doc.get('created_at', utc_now())
+        self.updated_at = doc.get('updated_at', utc_now())
+
+    @property
+    def student(self):
+        return User.find_by_id(self.student_id)
+
+    @property
+    def classroom(self):
+        return Classroom.find_by_id(self.classroom_id)
+
+    @property
+    def staff_member(self):
+        return User.find_by_id(self.staff_id)
+
+    @property
+    def reviewer(self):
+        return User.find_by_id(self.reviewed_by_id) if self.reviewed_by_id else None
+
+    @classmethod
+    def find_by_id(cls, request_id):
+        if not request_id:
+            return None
+        doc = get_join_requests_col().find_one({'_id': to_object_id(request_id)})
+        return cls(doc) if doc else None
+
+    @classmethod
+    def find_pending_one(cls, classroom_id, student_id):
+        doc = get_join_requests_col().find_one({
+            'classroom_id': str(classroom_id),
+            'student_id': str(student_id),
+            'status': 'pending'
+        })
+        return cls(doc) if doc else None
+
+    @classmethod
+    def find_by_student_id(cls, student_id, status=None):
+        q = {'student_id': str(student_id)}
+        if status:
+            q['status'] = status
+        return [cls(d) for d in get_join_requests_col().find(q).sort('created_at', DESCENDING)]
+
+    @classmethod
+    def find_by_classroom_id(cls, classroom_id, status=None):
+        q = {'classroom_id': str(classroom_id)}
+        if status:
+            q['status'] = status
+        return [cls(d) for d in get_join_requests_col().find(q).sort('created_at', DESCENDING)]
+
+    @classmethod
+    def find_by_staff_id(cls, staff_id, status=None):
+        q = {'staff_id': str(staff_id)}
+        if status:
+            q['status'] = status
+        return [cls(d) for d in get_join_requests_col().find(q).sort('created_at', DESCENDING)]
+
+    @classmethod
+    def find_all(cls, status=None):
+        q = {}
+        if status:
+            q['status'] = status
+        return [cls(d) for d in get_join_requests_col().find(q).sort('created_at', DESCENDING)]
+
+    @classmethod
+    def create(cls, classroom_id, student_id, staff_id, message=""):
+        doc = {
+            'classroom_id': str(classroom_id),
+            'student_id': str(student_id),
+            'staff_id': str(staff_id),
+            'message': (message or '').strip()[:300],
+            'status': 'pending',
+            'reviewed_by_id': None,
+            'reviewed_at': None,
+            'created_at': utc_now(),
+            'updated_at': utc_now()
+        }
+        res = get_join_requests_col().insert_one(doc)
+        doc['_id'] = res.inserted_id
+        return cls(doc)
+
+    def review(self, reviewer_id, status):
+        self.status = status
+        self.reviewed_by_id = str(reviewer_id)
+        self.reviewed_at = utc_now()
+        self.updated_at = utc_now()
+        get_join_requests_col().update_one(
+            {'_id': self._id},
+            {'$set': {
+                'status': self.status,
+                'reviewed_by_id': self.reviewed_by_id,
+                'reviewed_at': self.reviewed_at,
+                'updated_at': self.updated_at
+            }}
+        )
+
+
+# =============================================================================
+# ADMIN NOTIFICATION MODEL & REPOSITORY
+# =============================================================================
+class AdminNotification:
+    def __init__(self, doc):
+        self._doc = doc or {}
+        self._id = doc.get('_id')
+        self.id = str(self._id) if self._id is not None else None
+        self.user_id = str(doc.get('user_id', '')) if doc.get('user_id') else None
+        self.username = doc.get('username', '')
+        self.full_name = doc.get('full_name', '')
+        self.email = doc.get('email', '')
+        self.role = doc.get('role', 'student')
+        self.account_source = doc.get('account_source', 'self_registered')
+        self.created_by_name = doc.get('created_by_name')
+        self.message = doc.get('message', '')
+        self.is_read = bool(doc.get('is_read', False))
+        self.read_at = doc.get('read_at')
+        self.created_at = doc.get('created_at', utc_now())
+
+    @classmethod
+    def create(cls, user_id, username, full_name, email, role, account_source='self_registered', created_by_name=None, message=None):
+        role_label = "Staff / Faculty" if role == 'staff' else "Student"
+        source_text = f"by {created_by_name}" if created_by_name else "via self-registration"
+        doc = {
+            'user_id': str(user_id) if user_id else None,
+            'username': username,
+            'full_name': full_name or username,
+            'email': email,
+            'role': role,
+            'account_source': account_source,
+            'created_by_name': created_by_name,
+            'message': message or f"New {role_label} account created: {full_name or username} (@{username}, {email}) {source_text}.",
+            'is_read': False,
+            'read_at': None,
+            'created_at': utc_now()
+        }
+        res = get_admin_notifications_col().insert_one(doc)
+        doc['_id'] = res.inserted_id
+        return cls(doc)
+
+    @classmethod
+    def find_all(cls, limit=25):
+        return [cls(d) for d in get_admin_notifications_col().find().sort('created_at', DESCENDING).limit(limit)]
+
+    @classmethod
+    def unread_count(cls):
+        return get_admin_notifications_col().count_documents({'is_read': False})
+
+    @classmethod
+    def mark_read(cls, notif_id):
+        if not notif_id:
+            return
+        get_admin_notifications_col().update_one(
+            {'_id': to_object_id(notif_id)},
+            {'$set': {'is_read': True, 'read_at': utc_now()}}
+        )
+
+    @classmethod
+    def mark_all_read(cls):
+        get_admin_notifications_col().update_many(
+            {'is_read': False},
+            {'$set': {'is_read': True, 'read_at': utc_now()}}
+        )

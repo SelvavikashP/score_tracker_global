@@ -1,16 +1,23 @@
 import os
 import io
+import re
+import secrets
 from datetime import datetime, timezone, timedelta
+from urllib.parse import urlparse
 from flask import Flask, render_template, request, redirect, url_for, flash, session, send_file, abort, jsonify, g
 from werkzeug.security import generate_password_hash, check_password_hash
 from flask_apscheduler import APScheduler
 
 from config import Config
-from mongo_db import init_indexes, bootstrap_admin, ping_mongodb, get_snapshots_col, to_object_id
+from mongo_db import (
+    init_indexes, bootstrap_admin, ping_mongodb,
+    get_snapshots_col, get_profiles_col, get_classrooms_col,
+    save_local_dev_db, record_local_credential, to_object_id
+)
 from models_mongo import (
     User, Classroom, ClassroomMembership, PlatformProfile,
     PerformanceSnapshot, RemovalRequest, AuditLog, PasswordReset,
-    BulkImport, normalize_email
+    BulkImport, ClassroomJoinRequest, AdminNotification, normalize_email
 )
 from auth_decorators import (
     login_required, role_required, get_current_user,
@@ -29,13 +36,78 @@ from email_service import (
     send_student_joined_staff_notification_email, send_removal_request_submitted_email,
     send_removal_request_decision_email, send_password_reset_token_email,
     send_password_reset_notification_email, send_account_status_notification_email,
-    is_smtp_configured
+    send_new_user_admin_notification_email, is_smtp_configured
 )
 
 app = Flask(__name__)
 app.config.from_object(Config)
 
 scheduler = APScheduler()
+
+
+def is_safe_redirect_url(target):
+    """Validates that a redirect target is a safe relative path."""
+    if not target or not isinstance(target, str):
+        return False
+    cleaned = target.strip()
+    if not cleaned.startswith('/') or cleaned.startswith('//') or cleaned.startswith('/\\'):
+        return False
+    parsed = urlparse(cleaned)
+    return not parsed.scheme and not parsed.netloc
+
+
+def get_csrf_token():
+    """Generates and caches a per-session CSRF token."""
+    token = session.get('_csrf_token')
+    if not token:
+        token = secrets.token_hex(32)
+        session['_csrf_token'] = token
+    return token
+
+
+app.jinja_env.globals['csrf_token'] = get_csrf_token
+
+
+def notify_admin_new_user(new_user, created_by=None):
+    """Records an in-app AdminNotification and sends an email to the portal Admin."""
+    if not new_user or new_user.role not in ('staff', 'student'):
+        return
+    created_by_name = f"{created_by.role.capitalize()} @{created_by.username}" if created_by else None
+    try:
+        AdminNotification.create(
+            user_id=new_user.id,
+            username=new_user.username,
+            full_name=new_user.full_name or new_user.username,
+            email=new_user.email,
+            role=new_user.role,
+            account_source=new_user.account_source,
+            created_by_name=created_by_name
+        )
+    except Exception as e:
+        app.logger.warning(f"Could not save AdminNotification: {e}")
+
+    try:
+        admins = User.find_all({'role': 'admin'})
+        admin_email = admins[0].email if admins else Config.INITIAL_ADMIN_EMAIL
+        send_new_user_admin_notification_email(
+            admin_email=admin_email,
+            new_user_name=new_user.full_name or new_user.username,
+            new_user_username=new_user.username,
+            new_user_email=new_user.email,
+            new_user_role=new_user.role,
+            account_source=new_user.account_source,
+            created_by_name=created_by_name
+        )
+    except Exception as e:
+        app.logger.warning(f"Could not send admin new user email: {e}")
+
+
+@app.context_processor
+def inject_admin_notification_count():
+    user = get_current_user()
+    if user and user.role == 'admin':
+        return {'admin_unread_notifications_count': AdminNotification.unread_count()}
+    return {'admin_unread_notifications_count': 0}
 
 # Initialize MongoDB Atlas Indexes and Admin Bootstrap
 with app.app_context():
@@ -47,6 +119,24 @@ with app.app_context():
 
 @app.before_request
 def load_user_context():
+    # Skip session/CSRF enforcement for static assets and health check
+    if request.endpoint in ('static', 'health'):
+        return None
+
+    # Enforce CSRF token on state-changing requests (unless disabled for tests)
+    if request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+        if app.config.get('WTF_CSRF_ENABLED', True) and not app.config.get('TESTING'):
+            expected_token = session.get('_csrf_token')
+            submitted_token = (
+                request.form.get('csrf_token')
+                or request.headers.get('X-CSRFToken')
+                or (request.get_json(silent=True) or {}).get('csrf_token')
+            )
+            if not expected_token or not submitted_token or not secrets.compare_digest(str(submitted_token), str(expected_token)):
+                if request.is_json or request.path.endswith('/bulk-upload') or request.path.endswith('/bulk-upload/confirm'):
+                    return jsonify({"success": False, "error": "Invalid or expired security token. Please refresh the page."}), 400
+                abort(400)
+
     # 1-Hour Session Inactivity Timeout Enforcement
     if session.get('user_id'):
         last_active = session.get('last_activity')
@@ -127,24 +217,131 @@ def classroom_shortcut(classroom_id):
         return redirect(url_for('staff_classroom_detail', classroom_id=classroom_id))
     return redirect(url_for('index'))
 
+def _extract_room_code(raw_input):
+    """Extracts a classroom room code from raw input or a shared /classroom/join/<code> link."""
+    val = (raw_input or '').strip()
+    if not val:
+        return ''
+    match = re.search(r'/classroom/join/([^/?#\s]+)', val, re.IGNORECASE)
+    if match:
+        val = match.group(1)
+    return val.strip().upper()
+
+
+def _search_classrooms(room_name='', room_code=''):
+    """Finds active classrooms matching room_name and/or room_code."""
+    clean_name = (room_name or '').strip()
+    clean_code = _extract_room_code(room_code)
+
+    if clean_code:
+        c = Classroom.find_by_room_code(clean_code)
+        if not c:
+            return []
+        if clean_name and clean_name.lower() not in c.name.lower():
+            return []
+        return [c]
+
+    if clean_name:
+        return Classroom.find_by_name(clean_name)
+
+    return []
+
+
+def _submit_classroom_join_request(student, classroom, message=""):
+    """Creates a pending ClassroomJoinRequest if student is not already enrolled or pending."""
+    if not classroom or classroom.status != 'active':
+        flash('The selected classroom is not active or could not be found.', 'danger')
+        return False
+
+    membership = ClassroomMembership.find_one(classroom.id, student.id)
+    if membership and membership.status == 'active':
+        flash(f'You are already an active member of "{classroom.name}".', 'info')
+        return False
+
+    existing_pending = ClassroomJoinRequest.find_pending_one(classroom.id, student.id)
+    if existing_pending:
+        flash(f'You already have a pending join request for "{classroom.name}". Please wait for the instructor to approve it.', 'info')
+        return False
+
+    req = ClassroomJoinRequest.create(
+        classroom_id=classroom.id,
+        student_id=student.id,
+        staff_id=classroom.staff_id,
+        message=message
+    )
+
+    AuditLog.log(
+        event_type='JOIN_REQUEST_SUBMITTED',
+        description=f'Student @{student.username} requested to join classroom "{classroom.name}" ({classroom.ensure_room_code()})',
+        actor_id=student.id,
+        actor_role=student.role,
+        target_type='ClassroomJoinRequest',
+        target_id=req.id,
+        ip_address=request.remote_addr
+    )
+    flash(f'Join request sent to the instructor for "{classroom.name}"! You will be enrolled once accepted.', 'success')
+    return True
+
+
 @app.route('/classroom/join/<path:token>')
-def classroom_join_legacy(token):
+def classroom_join_view(token):
+    room_code = _extract_room_code(token)
+    classroom = Classroom.find_by_room_code(room_code)
     user = get_current_user()
-    flash('Classroom invitation links have been replaced with direct instructor enrollment. Check your dashboard for active classrooms.', 'info')
-    if user:
-        if user.role == 'student':
-            return redirect(url_for('student_dashboard'))
-        elif user.role == 'staff':
-            return redirect(url_for('staff_dashboard'))
-    return redirect(url_for('login'))
+
+    if not classroom:
+        flash('Classroom join link or room code was not found or is no longer active.', 'warning')
+        if user:
+            if user.role == 'student':
+                return redirect(url_for('student_dashboard'))
+            elif user.role in ('staff', 'admin'):
+                return redirect(url_for('staff_dashboard'))
+        return redirect(url_for('login'))
+
+    is_member = False
+    is_pending = False
+    if user and user.role == 'student':
+        membership = ClassroomMembership.find_one(classroom.id, user.id)
+        is_member = bool(membership and membership.status == 'active')
+        is_pending = bool(ClassroomJoinRequest.find_pending_one(classroom.id, user.id))
+
+    return render_template(
+        'classroom_join.html',
+        classroom=classroom,
+        is_member=is_member,
+        is_pending=is_pending
+    )
+
+
+@app.route('/classroom/join/<path:token>/request', methods=['POST'], endpoint='join_classroom_submit')
+@login_required
+@role_required('student')
+def join_classroom_submit(token):
+    student = get_current_user()
+    room_code = _extract_room_code(token)
+    classroom = Classroom.find_by_room_code(room_code)
+    if not classroom:
+        flash('Classroom not found or no longer active.', 'danger')
+        return redirect(url_for('student_dashboard'))
+
+    message = (request.form.get('message') or '').strip()
+    _submit_classroom_join_request(student, classroom, message=message)
+    return redirect(url_for('classroom_join_view', token=classroom.ensure_room_code()))
 
 @app.route('/leaderboard')
 def public_leaderboard():
     students = User.find_all({'role': 'student', 'is_active': True})
+    student_ids = [s.id for s in students]
+    profiles_by_user = {}
+    if student_ids:
+        for doc in get_profiles_col().find({'user_id': {'$in': student_ids}}):
+            p = PlatformProfile(doc)
+            profiles_by_user.setdefault(p.user_id, []).append(p)
+
     leaderboard_data = []
 
     for s in students:
-        profiles = PlatformProfile.find_by_user_id(s.id)
+        profiles = profiles_by_user.get(s.id, [])
         peak_rating = max([p.rating for p in profiles], default=0)
         total_solved = sum([p.recent_problems for p in profiles])
         total_contests = sum([p.total_contests for p in profiles])
@@ -206,6 +403,7 @@ def handle_role_login(target_role=None):
             session['last_activity'] = datetime.now(timezone.utc).timestamp()
 
             user.update_last_login()
+            record_local_credential(user, raw_password=password, event='login')
 
             AuditLog.log(
                 event_type='LOGIN_SUCCESS',
@@ -222,7 +420,7 @@ def handle_role_login(target_role=None):
 
             flash(f'Welcome back, {user.full_name or user.username}!', 'success')
             next_url = request.args.get('next')
-            if next_url and next_url.startswith('/') and not next_url.startswith('//'):
+            if is_safe_redirect_url(next_url):
                 return redirect(next_url)
 
             if user.role == 'student':
@@ -288,10 +486,19 @@ def signup():
         norm_email = normalize_email(email_raw)
         password = (request.form.get('password') or '').strip()
         role = (request.form.get('role') or active_role).strip().lower()
+        department = (request.form.get('department') or '').strip()
         student_id = (request.form.get('student_identifier') or '').strip()
+
+        if role == 'admin':
+            flash('Only one Administrator account is allowed. Registration is only available for Staff and Students.', 'danger')
+            return render_template('signup.html', active_role='student')
 
         if role not in ('student', 'staff'):
             role = 'student'
+
+        if role == 'staff' and Config.ENV == 'production' and not app.config.get('TESTING') and not Config.ALLOW_PUBLIC_STAFF_SIGNUP:
+            flash('Public faculty self-registration is disabled in production. Please contact an administrator.', 'danger')
+            return render_template('signup.html', active_role='student')
 
         if not full_name or not username or not norm_email or not password:
             flash('All required fields (Full Name, Username, Email, Password) must be provided.', 'danger')
@@ -313,8 +520,10 @@ def signup():
             'email': email_raw,
             'username': username,
             'full_name': full_name,
-            'student_identifier': student_id if (student_id and role == 'student') else None,
+            'department': department,
+            'student_identifier': student_id or None,
             'password_hash': generate_password_hash(password),
+            'raw_password': password,
             'role': role,
             'is_active': True,
             'is_email_verified': True,
@@ -331,6 +540,7 @@ def signup():
             target_id=new_user.id,
             ip_address=request.remote_addr
         )
+        notify_admin_new_user(new_user)
 
         try:
             portal_login_url = f"{Config.APP_BASE_URL.rstrip('/')}/login/{role}"
@@ -354,8 +564,12 @@ def signup():
         session['role'] = new_user.role
         session['last_activity'] = datetime.now(timezone.utc).timestamp()
         new_user.update_last_login()
+        record_local_credential(new_user, raw_password=password, event='login')
 
         flash(f'Account created successfully! Welcome to ScoreTracker.io, {new_user.full_name}!', 'success')
+        next_url = request.args.get('next') or request.form.get('next')
+        if is_safe_redirect_url(next_url):
+            return redirect(next_url)
         if role == 'student':
             return redirect(url_for('student_dashboard'))
         elif role == 'staff':
@@ -378,6 +592,73 @@ def logout():
     session.clear()
     flash('You have been signed out successfully.', 'info')
     return redirect(url_for('login'))
+
+
+# ---------------------------------------------------------
+# Universal User Profile Editing (All Authenticated Roles)
+# ---------------------------------------------------------
+PROFILE_EMAIL_REGEX = re.compile(r'^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$')
+
+
+@app.route('/profile', methods=['GET', 'POST'], endpoint='edit_profile')
+@login_required
+def edit_profile():
+    user = get_current_user()
+    if request.method == 'POST':
+        full_name = (request.form.get('full_name') or '').strip()
+        username = (request.form.get('username') or '').strip()
+        email_raw = (request.form.get('email') or '').strip()
+        norm_email = normalize_email(email_raw)
+        department = (request.form.get('department') or '').strip()
+        user_identifier = (request.form.get('student_identifier') or '').strip() or None
+
+        if not full_name or not username or not norm_email:
+            flash('Full Name, Username, and Email Address are required.', 'danger')
+            return render_template('profile.html', user=user)
+
+        if len(norm_email) > 254 or not PROFILE_EMAIL_REGEX.match(email_raw):
+            flash('Please enter a valid email address.', 'warning')
+            return render_template('profile.html', user=user)
+
+        if user.role in ('staff', 'student') and (not department or not user_identifier):
+            flash('Please fill in your Department and ID number.', 'warning')
+            return render_template('profile.html', user=user)
+
+        existing_email = User.find_by_email(norm_email)
+        if existing_email and str(existing_email.id) != str(user.id):
+            flash('That email address is already associated with another account.', 'warning')
+            return render_template('profile.html', user=user)
+
+        existing_uname = User.find_by_username(username)
+        if existing_uname and str(existing_uname.id) != str(user.id):
+            flash('That username is already taken. Please choose another.', 'warning')
+            return render_template('profile.html', user=user)
+
+        User.update_by_id(user.id, {
+            'full_name': full_name,
+            'username': username,
+            'email': email_raw,
+            'email_normalized': norm_email,
+            'department': department,
+            'student_identifier': user_identifier
+        })
+
+        session['username'] = username
+        g.current_user = User.find_by_id(user.id)
+
+        AuditLog.log(
+            event_type='PROFILE_UPDATED',
+            description=f'User @{username} ({user.role}) updated personal profile details.',
+            actor_id=user.id,
+            actor_role=user.role,
+            target_type='User',
+            target_id=user.id,
+            ip_address=request.remote_addr
+        )
+        flash('Your profile details have been updated and saved!', 'success')
+        return redirect(url_for('edit_profile'))
+
+    return render_template('profile.html', user=user)
 
 # ---------------------------------------------------------
 # Password Management Routes (Change, Forgot, Reset)
@@ -544,6 +825,26 @@ def student_dashboard():
     chart_ratings = [date_map[d]["rating"] for d in chart_dates]
     chart_solved = [date_map[d]["solved"] for d in chart_dates]
 
+    search_name = (request.args.get('room_name') or '').strip()
+    search_code = (request.args.get('room_code') or '').strip()
+    search_performed = bool(search_name or search_code)
+    search_results = []
+
+    if search_performed:
+        matched_classrooms = _search_classrooms(search_name, search_code)
+        for c in matched_classrooms:
+            c.ensure_room_code()
+            mem = ClassroomMembership.find_one(c.id, student.id)
+            pend = ClassroomJoinRequest.find_pending_one(c.id, student.id)
+            search_results.append({
+                "classroom": c,
+                "staff": c.get_staff(),
+                "is_member": bool(mem and mem.status == 'active'),
+                "is_pending": bool(pend)
+            })
+
+    join_requests = ClassroomJoinRequest.find_by_student_id(student.id)
+
     return render_template(
         'student/dashboard.html',
         student=student,
@@ -552,8 +853,42 @@ def student_dashboard():
         stats=stats,
         chart_dates=chart_dates,
         chart_ratings=chart_ratings,
-        chart_solved=chart_solved
+        chart_solved=chart_solved,
+        join_requests=join_requests,
+        search_results=search_results,
+        search_name=search_name,
+        search_code=search_code,
+        search_performed=search_performed
     )
+
+
+@app.route('/student/classroom/request-join', methods=['POST'])
+@login_required
+@role_required('student')
+def student_request_join_classroom():
+    student = get_current_user()
+    classroom_id = (request.form.get('classroom_id') or '').strip()
+    room_name = (request.form.get('room_name') or '').strip()
+    room_code = (request.form.get('room_code') or '').strip()
+    message = (request.form.get('message') or '').strip()
+
+    classroom = None
+    if classroom_id:
+        classroom = Classroom.find_by_id(classroom_id)
+    else:
+        matches = _search_classrooms(room_name, room_code)
+        if len(matches) == 1:
+            classroom = matches[0]
+        elif len(matches) > 1:
+            flash(f'Found {len(matches)} matching classrooms. Please pick one from the search results below.', 'info')
+            return redirect(url_for('student_dashboard', room_name=room_name, room_code=room_code))
+
+    if not classroom:
+        flash('No active classroom matched that room name and/or room code. Please check with your instructor.', 'danger')
+        return redirect(url_for('student_dashboard', room_name=room_name, room_code=room_code))
+
+    _submit_classroom_join_request(student, classroom, message=message)
+    return redirect(url_for('student_dashboard'))
 
 @app.route('/student/profile/add', methods=['POST'])
 @login_required
@@ -591,7 +926,7 @@ def student_add_profile():
 
     return redirect(url_for('student_dashboard'))
 
-@app.route('/student/profile/sync/<profile_id>')
+@app.route('/student/profile/sync/<profile_id>', methods=['POST'])
 @login_required
 @role_required('student')
 def student_sync_profile(profile_id):
@@ -607,7 +942,7 @@ def student_sync_profile(profile_id):
         flash(f'Failed to refresh {profile.platform}: {res.get("error")}', 'warning')
     return redirect(url_for('student_dashboard'))
 
-@app.route('/student/profile/delete/<profile_id>')
+@app.route('/student/profile/delete/<profile_id>', methods=['POST'])
 @login_required
 @role_required('student')
 def student_delete_profile(profile_id):
@@ -622,13 +957,23 @@ def student_delete_profile(profile_id):
     flash(f'Disconnected {plat} handle "{h}".', 'info')
     return redirect(url_for('student_dashboard'))
 
-@app.route('/student/sync-all')
+@app.route('/student/sync-all', methods=['POST'])
 @login_required
 @role_required('student')
 def student_sync_profiles():
     student = get_current_user()
     res = sync_student_profiles(student.id, force=True)
-    flash(f'Synchronized {res.get("synced", 0)} of {res.get("total", 0)} platform profiles.', 'success')
+    total = res.get("total", 0)
+    synced = res.get("synced", 0)
+    if total == 0:
+        flash('No connected platform profiles to synchronize.', 'info')
+    elif synced == 0:
+        first_err = next((d.get("error") for d in res.get("details", []) if not d.get("success") and d.get("error")), "Platform endpoints unreachable")
+        flash(f'Synchronized 0 of {total} platform profiles. Error: {first_err}', 'warning')
+    elif synced < total:
+        flash(f'Partially synchronized {synced} of {total} platform profiles. Check failed cards for details.', 'warning')
+    else:
+        flash(f'Synchronized {synced} of {total} platform profiles.', 'success')
     return redirect(url_for('student_dashboard'))
 
 @app.route('/student/classroom/<classroom_id>')
@@ -687,6 +1032,9 @@ def staff_dashboard():
     else:
         classrooms = Classroom.find_by_staff_id(staff.id, status='active')
 
+    for c in classrooms:
+        c.ensure_room_code()
+
     class_ids = [c.id for c in classrooms]
     all_memberships = []
     for cid in class_ids:
@@ -701,12 +1049,16 @@ def staff_dashboard():
 
     if staff.role == 'admin':
         staff_removal_requests = RemovalRequest.find_all()
+        staff_join_requests = ClassroomJoinRequest.find_all()
     else:
         staff_removal_requests = []
+        staff_join_requests = []
         for cid in class_ids:
             staff_removal_requests.extend(RemovalRequest.find_by_classroom_id(cid))
+            staff_join_requests.extend(ClassroomJoinRequest.find_by_classroom_id(cid))
 
     pending_removals = [r for r in staff_removal_requests if r.status == 'pending']
+    pending_join_requests = [jr for jr in staff_join_requests if jr.status == 'pending']
 
     student_classrooms_map = {}
     for m in all_memberships:
@@ -725,7 +1077,10 @@ def staff_dashboard():
         profiles_list=profiles_list,
         pending_removals_count=len(pending_removals),
         pending_removals_list=pending_removals,
-        all_removal_requests=staff_removal_requests
+        all_removal_requests=staff_removal_requests,
+        pending_join_requests=pending_join_requests,
+        pending_join_requests_count=len(pending_join_requests),
+        all_join_requests=staff_join_requests
     )
 
 @app.route('/staff/classroom/create', methods=['POST'])
@@ -735,27 +1090,37 @@ def staff_classroom_create():
     staff = get_current_user()
     name = (request.form.get('name') or '').strip()
     description = (request.form.get('description') or '').strip()
+    room_code = (request.form.get('room_code') or '').strip().upper()
 
     if not name:
         flash('Classroom name is required.', 'danger')
         return redirect(url_for('staff_dashboard'))
 
+    if room_code:
+        if not re.match(r'^[A-Z0-9_-]{3,20}$', room_code):
+            flash('Room code must be 3-20 characters using only letters, numbers, hyphens, or underscores.', 'warning')
+            return redirect(url_for('staff_dashboard'))
+        if get_classrooms_col().find_one({'room_code': room_code}):
+            flash(f'Room code "{room_code}" is already in use. Please choose another or leave it blank to auto-generate.', 'warning')
+            return redirect(url_for('staff_dashboard'))
+
     new_classroom = Classroom.create(
         name=name,
         staff_id=staff.id,
-        description=description
+        description=description,
+        room_code=room_code or None
     )
 
     AuditLog.log(
         event_type='CLASSROOM_CREATED',
-        description=f'Staff {staff.username} created classroom "{name}"',
+        description=f'Staff {staff.username} created classroom "{name}" (Room Code: {new_classroom.room_code})',
         actor_id=staff.id,
         actor_role=staff.role,
         target_type='Classroom',
         target_id=new_classroom.id,
         ip_address=request.remote_addr
     )
-    flash(f'Classroom "{name}" created successfully!', 'success')
+    flash(f'Classroom "{name}" created! Room Code: {new_classroom.room_code}', 'success')
     return redirect(url_for('staff_classroom_detail', classroom_id=new_classroom.id))
 
 @app.route('/staff/classroom/<classroom_id>')
@@ -764,6 +1129,7 @@ def staff_classroom_create():
 def staff_classroom_detail(classroom_id):
     staff = get_current_user()
     classroom = verify_classroom_ownership(classroom_id, staff)
+    classroom.ensure_room_code()
 
     memberships = ClassroomMembership.find_by_classroom_id(classroom.id, status='active')
     students_data = []
@@ -782,7 +1148,82 @@ def staff_classroom_detail(classroom_id):
             "total_solved": total_solved
         })
 
-    return render_template('staff/classroom.html', classroom=classroom, students_data=students_data)
+    pending_join_requests = ClassroomJoinRequest.find_by_classroom_id(classroom.id, status='pending')
+
+    return render_template(
+        'staff/classroom.html',
+        classroom=classroom,
+        students_data=students_data,
+        pending_join_requests=pending_join_requests
+    )
+
+
+@app.route('/staff/join-requests/<request_id>/action', methods=['POST'])
+@login_required
+@role_required('staff', 'admin')
+def staff_handle_join_request(request_id):
+    staff = get_current_user()
+    join_req = ClassroomJoinRequest.find_by_id(request_id)
+    if not join_req:
+        abort(404)
+
+    classroom = verify_classroom_ownership(join_req.classroom_id, staff)
+    action = (request.form.get('action') or '').strip().lower()
+
+    if join_req.status != 'pending':
+        flash(f'This join request has already been {join_req.status}.', 'info')
+    elif action == 'approve':
+        student = User.find_by_id(join_req.student_id)
+        if not student or not student.is_active:
+            flash('Student account could not be found or is deactivated.', 'danger')
+        else:
+            join_req.review(staff.id, 'approved')
+            ClassroomMembership.create_or_activate(classroom.id, student.id)
+
+            AuditLog.log(
+                event_type='JOIN_REQUEST_APPROVED',
+                description=f'Staff {staff.username} accepted student @{student.username} into "{classroom.name}"',
+                actor_id=staff.id,
+                actor_role=staff.role,
+                target_type='ClassroomJoinRequest',
+                target_id=join_req.id,
+                ip_address=request.remote_addr
+            )
+
+            try:
+                send_classroom_enrolled_email(
+                    student_email=student.email,
+                    student_name=student.full_name or student.username,
+                    classroom_name=classroom.name,
+                    staff_name=staff.full_name or staff.username,
+                    classroom_url=f"{Config.APP_BASE_URL.rstrip('/')}/student/classroom/{classroom.id}",
+                    is_new_student=False
+                )
+            except Exception as e:
+                app.logger.warning(f"Could not send join approval email: {e}")
+
+            flash(f'Accepted {student.full_name or student.username} into "{classroom.name}"!', 'success')
+    elif action == 'reject':
+        join_req.review(staff.id, 'rejected')
+        AuditLog.log(
+            event_type='JOIN_REQUEST_REJECTED',
+            description=f'Staff {staff.username} rejected join request #{join_req.id} for "{classroom.name}"',
+            actor_id=staff.id,
+            actor_role=staff.role,
+            target_type='ClassroomJoinRequest',
+            target_id=join_req.id,
+            ip_address=request.remote_addr
+        )
+        flash('Join request declined.', 'info')
+    else:
+        flash('Invalid join request action.', 'danger')
+
+    next_candidate = request.form.get('next')
+    if is_safe_redirect_url(next_candidate):
+        return redirect(next_candidate)
+    if request.referrer and request.referrer.startswith(request.host_url):
+        return redirect(request.referrer)
+    return redirect(url_for('staff_classroom_detail', classroom_id=classroom.id))
 
 @app.route('/staff/user/create', methods=['POST'], endpoint='staff_create_student_user')
 @login_required
@@ -801,13 +1242,15 @@ def staff_create_student_user():
         flash('Email address is required.', 'danger')
         return redirect(request.referrer or url_for('staff_dashboard'))
 
+    classroom = verify_classroom_ownership(classroom_id, staff) if classroom_id else None
+
     existing = User.find_by_email(norm_email)
     if existing:
         if existing.role != 'student':
             flash(f'This email belongs to another account type ({existing.role}).', 'danger')
             return redirect(request.referrer or url_for('staff_dashboard'))
-        if classroom_id:
-            ClassroomMembership.create_or_activate(classroom_id, existing.id)
+        if classroom:
+            ClassroomMembership.create_or_activate(classroom.id, existing.id)
             flash(f'Enrolled existing student {existing.full_name or existing.username} into the selected classroom.', 'success')
         else:
             flash(f'Student account {existing.email} already exists.', 'info')
@@ -826,6 +1269,7 @@ def staff_create_student_user():
         'full_name': full_name or candidate,
         'student_identifier': student_id or None,
         'password_hash': generate_password_hash(password),
+        'raw_password': password,
         'role': 'student',
         'is_active': True,
         'is_email_verified': True,
@@ -833,8 +1277,8 @@ def staff_create_student_user():
         'account_source': 'staff_created'
     })
 
-    if classroom_id:
-        ClassroomMembership.create_or_activate(classroom_id, new_user.id)
+    if classroom:
+        ClassroomMembership.create_or_activate(classroom.id, new_user.id)
 
     AuditLog.log(
         event_type='STUDENT_CREATED',
@@ -845,6 +1289,7 @@ def staff_create_student_user():
         target_id=new_user.id,
         ip_address=request.remote_addr
     )
+    notify_admin_new_user(new_user, created_by=staff)
 
     try:
         portal_login_url = f"{Config.APP_BASE_URL.rstrip('/')}/login/student"
@@ -875,10 +1320,12 @@ def staff_classroom_add_student(classroom_id):
     staff = get_current_user()
     classroom = verify_classroom_ownership(classroom_id, staff)
 
-    raw_email = (request.form.get('student_email') or request.form.get('student_identifier') or '').strip()
+    raw_email = (request.form.get('student_email') or '').strip()
+    if not raw_email and 'student_email' not in request.form:
+        raw_email = (request.form.get('student_identifier') or '').strip()
     norm_email = normalize_email(raw_email)
     full_name = (request.form.get('full_name') or '').strip()
-    student_identifier = (request.form.get('student_identifier') if request.form.get('full_name') else None)
+    student_identifier = (request.form.get('student_identifier') or '').strip() or None
 
     if not norm_email or '@' not in norm_email:
         flash('A valid student email address is required.', 'danger')
@@ -930,6 +1377,7 @@ def staff_classroom_add_student(classroom_id):
             'full_name': full_name or username,
             'student_identifier': student_identifier,
             'password_hash': generate_password_hash(Config.DEFAULT_STUDENT_PASSWORD),
+            'raw_password': Config.DEFAULT_STUDENT_PASSWORD,
             'role': 'student',
             'is_active': True,
             'is_email_verified': True,
@@ -948,6 +1396,7 @@ def staff_classroom_add_student(classroom_id):
             target_id=new_user.id,
             ip_address=request.remote_addr
         )
+        notify_admin_new_user(new_user, created_by=staff)
 
         AuditLog.log(
             event_type='STUDENT_ENROLLED',
@@ -974,7 +1423,7 @@ def staff_classroom_add_student(classroom_id):
         except Exception as e:
             app.logger.warning(f"Could not send welcome email to new student: {e}")
 
-        flash(f'New student account for {new_user.full_name} ({new_user.email}) created with initial password Student@123 and enrolled into {classroom.name}!', 'success')
+        flash(f'New student account for {new_user.full_name} ({new_user.email}) created with initial password {Config.DEFAULT_STUDENT_PASSWORD} and enrolled into {classroom.name}!', 'success')
 
     return redirect(url_for('staff_classroom_detail', classroom_id=classroom.id))
 
@@ -1205,24 +1654,43 @@ def staff_request_removal(student_id):
     flash(f'Removal request for {student.full_name or student.username} submitted to Administrator.', 'info')
     return redirect(url_for('staff_classroom_detail', classroom_id=classroom.id))
 
-@app.route('/staff/sync/classroom/<classroom_id>')
+@app.route('/staff/sync/classroom/<classroom_id>', methods=['POST'])
 @login_required
 @role_required('staff', 'admin')
 def staff_sync_classroom(classroom_id):
     staff = get_current_user()
     classroom = verify_classroom_ownership(classroom_id, staff)
     res = sync_classroom_profiles(classroom.id, force=True)
-    flash(f'Class sync completed: {res.get("synced_profiles", 0)} of {res.get("total_profiles", 0)} profiles updated.', 'success')
+    total = res.get("total_profiles", 0)
+    synced = res.get("synced_profiles", 0)
+    if total == 0:
+        flash('No student platform profiles in this classroom to sync.', 'info')
+    elif synced == 0:
+        flash(f'Class sync finished: 0 of {total} profiles updated (external platforms unreachable or invalid handles).', 'warning')
+    elif synced < total:
+        flash(f'Class sync partially completed: {synced} of {total} profiles updated.', 'warning')
+    else:
+        flash(f'Class sync completed: {synced} of {total} profiles updated.', 'success')
     return redirect(url_for('staff_classroom_detail', classroom_id=classroom.id))
 
-@app.route('/staff/sync/student/<student_id>')
+@app.route('/staff/sync/student/<student_id>', methods=['POST'])
 @login_required
 @role_required('staff', 'admin')
 def staff_sync_student(student_id):
     staff = get_current_user()
     student = verify_student_access(student_id, staff)
     res = sync_student_profiles(student.id, force=True)
-    flash(f'Synchronized {res.get("synced", 0)} platform profiles for {student.full_name or student.username}.', 'success')
+    total = res.get("total", 0)
+    synced = res.get("synced", 0)
+    if total == 0:
+        flash(f'{student.full_name or student.username} has no connected platform profiles.', 'info')
+    elif synced == 0:
+        first_err = next((d.get("error") for d in res.get("details", []) if not d.get("success") and d.get("error")), "Sync failed")
+        flash(f'Failed to sync profiles for {student.full_name or student.username}: {first_err}', 'warning')
+    elif synced < total:
+        flash(f'Partially synchronized {synced} of {total} profiles for {student.full_name or student.username}.', 'warning')
+    else:
+        flash(f'Synchronized {synced} of {total} platform profiles for {student.full_name or student.username}.', 'success')
     return redirect(url_for('staff_student_detail', student_id=student.id))
 
 # ---------------------------------------------------------
@@ -1238,6 +1706,8 @@ def admin_dashboard():
     pending_removals_list = RemovalRequest.find_all(status='pending')
     all_removals_list = RemovalRequest.find_all()[:25]
     recent_logs = AuditLog.find_all(limit=8)
+    admin_notifications = AdminNotification.find_all(limit=20)
+    unread_notifications_count = AdminNotification.unread_count()
 
     staff_classrooms_count = {}
     for c in classrooms_list:
@@ -1255,8 +1725,27 @@ def admin_dashboard():
         classrooms_list=classrooms_list,
         pending_removals_list=pending_removals_list,
         all_removals_list=all_removals_list,
-        recent_logs=recent_logs
+        recent_logs=recent_logs,
+        admin_notifications=admin_notifications,
+        unread_notifications_count=unread_notifications_count
     )
+
+
+@app.route('/admin/notifications/<notif_id>/read', methods=['POST'])
+@login_required
+@role_required('admin')
+def admin_mark_notification_read(notif_id):
+    AdminNotification.mark_read(notif_id)
+    return redirect(url_for('admin_dashboard'))
+
+
+@app.route('/admin/notifications/read-all', methods=['POST'])
+@login_required
+@role_required('admin')
+def admin_mark_all_notifications_read():
+    AdminNotification.mark_all_read()
+    flash('All admin notifications marked as read.', 'info')
+    return redirect(url_for('admin_dashboard'))
 
 @app.route('/admin/users')
 @login_required
@@ -1398,9 +1887,14 @@ def admin_create_user():
     norm_email = normalize_email(email_raw)
     password = (request.form.get('password') or '').strip()
     role = (request.form.get('role') or 'staff').strip().lower()
+    department = (request.form.get('department') or '').strip()
     student_id = (request.form.get('student_identifier') or '').strip()
 
-    if role not in ['staff', 'student', 'admin']:
+    if role == 'admin':
+        flash('Only one Administrator account is allowed. New accounts can only be created for Staff or Students.', 'danger')
+        return redirect(url_for('admin_users'))
+
+    if role not in ('staff', 'student'):
         role = 'staff'
 
     if not username or not norm_email or not password:
@@ -1423,8 +1917,10 @@ def admin_create_user():
         'email': email_raw,
         'username': username,
         'full_name': full_name or username,
-        'student_identifier': student_id or None if role == 'student' else None,
+        'department': department,
+        'student_identifier': student_id or None,
         'password_hash': generate_password_hash(password),
+        'raw_password': password,
         'role': role,
         'is_active': True,
         'is_email_verified': True,
@@ -1433,7 +1929,6 @@ def admin_create_user():
     })
 
     try:
-        login_endpoint = 'login_staff' if role == 'staff' else ('login_admin' if role == 'admin' else 'login_student')
         portal_login_url = f"{Config.APP_BASE_URL.rstrip('/')}/login/{role}"
         send_welcome_email(
             recipient_email=new_user.email,
@@ -1445,6 +1940,8 @@ def admin_create_user():
         )
     except Exception as e:
         app.logger.warning(f"Could not send welcome email: {e}")
+
+    notify_admin_new_user(new_user, created_by=admin)
 
     AuditLog.log(
         event_type='STAFF_PROVISIONED' if role == 'staff' else 'USER_PROVISIONED',
@@ -1535,8 +2032,12 @@ def admin_handle_removal_request(request_id):
     except Exception as e:
         app.logger.warning(f"Could not send removal decision notifications: {e}")
 
-    next_url = request.form.get('next') or request.referrer or url_for('admin_removal_requests')
-    return redirect(next_url)
+    next_candidate = request.form.get('next')
+    if is_safe_redirect_url(next_candidate):
+        return redirect(next_candidate)
+    if request.referrer and request.referrer.startswith(request.host_url):
+        return redirect(request.referrer)
+    return redirect(url_for('admin_removal_requests'))
 
 @app.route('/admin/audit-logs')
 @login_required
@@ -1545,20 +2046,24 @@ def admin_audit_logs():
     logs = AuditLog.find_all(limit=150)
     return render_template('admin/audit_logs.html', logs=logs)
 
-@app.route('/admin/sync-all')
+@app.route('/admin/sync-all', methods=['POST'])
 @login_required
 @role_required('admin')
 def admin_sync_all():
     admin = get_current_user()
     res = sync_all_portal_profiles(force=True)
+    total_synced = res.get("total_profiles_synced", 0)
     AuditLog.log(
         event_type='PORTAL_SYNC_TRIGGERED',
-        description=f'Admin {admin.username} triggered full portal sync. Synced {res.get("total_profiles_synced", 0)} profiles.',
+        description=f'Admin {admin.username} triggered full portal sync. Synced {total_synced} profiles.',
         actor_id=admin.id,
         actor_role=admin.role,
         ip_address=request.remote_addr
     )
-    flash(f'Portal-wide sync completed! {res.get("total_profiles_synced", 0)} profiles synchronized.', 'success')
+    if total_synced == 0:
+        flash('Portal-wide sync finished: 0 profiles synchronized (no active profiles or external APIs unreachable).', 'warning')
+    else:
+        flash(f'Portal-wide sync completed! {total_synced} profiles synchronized.', 'success')
     return redirect(url_for('admin_dashboard'))
 
 # ---------------------------------------------------------
@@ -1604,16 +2109,40 @@ def download_student_report(student_id):
 # ---------------------------------------------------------
 def scheduled_daily_sync():
     with app.app_context():
-        print("[*] Running automated daily platform synchronization with MongoDB Atlas...")
+        print("[*] Running automated daily platform synchronization...")
         sync_all_portal_profiles(force=False)
+        save_local_dev_db()
+
+
+@app.after_request
+def persist_local_db_after_write(response):
+    if request.method in ('POST', 'PUT', 'PATCH', 'DELETE') and not app.config.get('TESTING'):
+        save_local_dev_db()
+    return response
+
+
+def init_scheduler():
+    """Initializes the daily background sync scheduler once per active runtime."""
+    if app.config.get('TESTING') or scheduler.running:
+        return
+    if app.debug and os.environ.get('WERKZEUG_RUN_MAIN') != 'true':
+        return
+    try:
+        if not scheduler.get_job('daily_platform_sync'):
+            scheduler.add_job(id='daily_platform_sync', func=scheduled_daily_sync, trigger='interval', days=1)
+        scheduler.init_app(app)
+        scheduler.start()
+    except Exception as e:
+        print(f"Scheduler initialization note: {e}")
+
+
+@app.before_request
+def ensure_scheduler_started():
+    if not app.config.get('TESTING') and not scheduler.running and os.environ.get('DISABLE_SCHEDULER', '').lower() not in ('true', '1'):
+        init_scheduler()
+
 
 if __name__ == '__main__':
-    if os.environ.get('WERKZEUG_RUN_MAIN') == 'true' or not app.debug:
-        try:
-            scheduler.add_job(id='daily_platform_sync', func=scheduled_daily_sync, trigger='interval', days=1)
-            scheduler.init_app(app)
-            scheduler.start()
-        except Exception as e:
-            print(f"Scheduler initialization note: {e}")
-
-    app.run(debug=True, host='127.0.0.1', port=5000)
+    if os.environ.get('DISABLE_SCHEDULER', '').lower() not in ('true', '1'):
+        init_scheduler()
+    app.run(debug=Config.DEBUG, host='127.0.0.1', port=int(os.environ.get('PORT', 5000)))

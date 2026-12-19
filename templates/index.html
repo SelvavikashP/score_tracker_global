@@ -1,0 +1,159 @@
+{% extends "layout.html" %}
+
+{% block title %}Global Leaderboard — Global Platform Score Tracker{% endblock %}
+
+{% block content %}
+<div class="row align-items-center mb-4 g-3">
+    <div class="col-lg-7">
+        <span class="badge bg-warning-subtle text-warning mb-1 fw-bold px-3 py-1 rounded-pill" style="background: rgba(245, 158, 11, 0.15); color: #fbbf24;">
+            <i class="fas fa-trophy me-1"></i>Global Standings
+        </span>
+        <h1 class="fw-black mb-1 display-6">Universal Student Leaderboard</h1>
+        <p class="text-secondary small mb-0">Ranked across Codeforces, LeetCode, CodeChef, AtCoder, and HackerRank</p>
+    </div>
+    <div class="col-lg-5 text-lg-end">
+        <div class="d-flex flex-wrap gap-2 justify-content-lg-end">
+            {% if not session.get('user_id') %}
+            <a href="{{ url_for('login_student') }}" class="btn btn-primary">
+                <i class="fas fa-sign-in-alt me-1"></i>Sign In
+            </a>
+            {% else %}
+            <a href="{{ url_for('index') }}" class="btn btn-outline-custom">
+                <i class="fas fa-gauge me-1"></i>My Dashboard
+            </a>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<div class="glass-card p-4">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3 mb-4">
+        <div class="d-flex flex-wrap gap-1" id="platformFilters">
+            <button type="button" class="btn btn-sm btn-primary active plat-filter-btn" data-platform="all">All ({{ leaderboard|length }})</button>
+            <button type="button" class="btn btn-sm btn-outline-custom plat-filter-btn" data-platform="codeforces">Codeforces</button>
+            <button type="button" class="btn btn-sm btn-outline-custom plat-filter-btn" data-platform="leetcode">LeetCode</button>
+            <button type="button" class="btn btn-sm btn-outline-custom plat-filter-btn" data-platform="codechef">CodeChef</button>
+            <button type="button" class="btn btn-sm btn-outline-custom plat-filter-btn" data-platform="atcoder">AtCoder</button>
+            <button type="button" class="btn btn-sm btn-outline-custom plat-filter-btn" data-platform="hackerrank">HackerRank</button>
+        </div>
+        <input type="text" id="globalSearch" class="form-control form-control-sm" placeholder="Search student or handle..." style="max-width: 260px;">
+    </div>
+
+    <div class="table-responsive">
+        <table class="table table-custom align-middle">
+            <thead>
+                <tr>
+                    <th class="ps-3" style="width: 70px;">Rank</th>
+                    <th>Student</th>
+                    <th>Connected Platforms</th>
+                    <th>Peak Rating</th>
+                    <th>Problems Solved</th>
+                    <th>Contests</th>
+                    <th class="text-end pe-3">Composite Score</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in leaderboard %}
+                {% set s = item.student %}
+                <tr class="global-lb-row" data-platforms="{{ item.platform_slugs }}" data-search="{{ (s.full_name or '')|lower }} {{ s.username|lower }} {% for p in item.profiles %}{{ p.handle|lower }} {% endfor %}">
+                    <td class="ps-3">
+                        {% if loop.index == 1 %}
+                        <div class="rank-badge rank-gold" title="Rank 1">🥇</div>
+                        {% elif loop.index == 2 %}
+                        <div class="rank-badge rank-silver" title="Rank 2">🥈</div>
+                        {% elif loop.index == 3 %}
+                        <div class="rank-badge rank-bronze" title="Rank 3">🥉</div>
+                        {% else %}
+                        <div class="rank-badge rank-default">#{{ loop.index }}</div>
+                        {% endif %}
+                    </td>
+                    <td class="text-nowrap">
+                        <div class="d-flex align-items-center gap-3">
+                            <div class="flex-shrink-0" style="width: 38px; height: 38px; min-width: 38px; border-radius: 10px; background: linear-gradient(135deg, rgba(59, 130, 246, 0.2), rgba(139, 92, 246, 0.2)); border: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: center; font-weight: 800;">
+                                {{ s.full_name[0].upper() if s.full_name else s.username[0].upper() }}
+                            </div>
+                            <div>
+                                <div class="fw-bold text-white fs-6">{{ s.full_name or s.username }}</div>
+                                <div class="text-muted small">@{{ s.username }}</div>
+                            </div>
+                        </div>
+                    </td>
+                    <td>
+                        <div class="d-flex flex-wrap gap-1">
+                            {% for p in item.profiles %}
+                            <a href="{{ p.profile_url }}" target="_blank" rel="noopener noreferrer" class="badge-platform bg-platform-{{ p.platform.lower() }}" title="{{ p.platform }}: {{ p.handle }}">
+                                {{ p.platform }}: {{ p.handle }}
+                            </a>
+                            {% else %}
+                            <span class="text-muted small">None</span>
+                            {% endfor %}
+                        </div>
+                    </td>
+                    <td>
+                        <div class="fw-bold text-white">{{ item.peak_rating }}</div>
+                    </td>
+                    <td>
+                        <div class="fw-bold text-white">{{ "{:,}".format(item.total_solved) }}</div>
+                    </td>
+                    <td>
+                        <div class="fw-bold text-white">{{ item.total_contests }}</div>
+                    </td>
+                    <td class="text-end pe-3">
+                        <span class="badge px-3 py-2 rounded-pill fs-6 fw-bold" style="background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.3);">
+                            {{ "{:,.1f}".format(item.total_score) }} pts
+                        </span>
+                    </td>
+                </tr>
+                {% else %}
+                <tr>
+                    <td colspan="7" class="text-center py-5 text-muted">No active student profiles ranked yet.</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    document.addEventListener('DOMContentLoaded', () => {
+        const filterBtns = document.querySelectorAll('.plat-filter-btn');
+        const searchInput = document.getElementById('globalSearch');
+        const rows = document.querySelectorAll('.global-lb-row');
+
+        let currentPlatform = 'all';
+        let query = '';
+
+        function applyFilters() {
+            rows.forEach(row => {
+                const plats = row.getAttribute('data-platforms') || '';
+                const text = row.getAttribute('data-search') || '';
+                const matchPlat = (currentPlatform === 'all' || plats.includes(currentPlatform));
+                const matchQuery = (!query || text.includes(query));
+                row.style.display = (matchPlat && matchQuery) ? '' : 'none';
+            });
+        }
+
+        filterBtns.forEach(btn => {
+            btn.addEventListener('click', () => {
+                filterBtns.forEach(b => {
+                    b.classList.remove('btn-primary', 'active');
+                    b.classList.add('btn-outline-custom');
+                });
+                btn.classList.remove('btn-outline-custom');
+                btn.classList.add('btn-primary', 'active');
+                currentPlatform = btn.getAttribute('data-platform');
+                applyFilters();
+            });
+        });
+
+        if (searchInput) {
+            searchInput.addEventListener('input', (e) => {
+                query = e.target.value.toLowerCase().trim();
+                applyFilters();
+            });
+        }
+    });
+</script>
+{% endblock %}

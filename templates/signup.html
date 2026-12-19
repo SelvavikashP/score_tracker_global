@@ -40,11 +40,16 @@
                     <input type="text" class="form-control" id="username" name="username" placeholder="e.g. alex_coder" required autocomplete="username">
                 </div>
 
+                <div class="mb-3">
+                    <label for="department" class="form-label">Department</label>
+                    <input type="text" class="form-control" id="department" name="department" placeholder="e.g. Computer Science &amp; Engineering">
+                </div>
+
                 <div class="mb-3" id="identifierGroup">
                     <label for="student_identifier" class="form-label" id="identifierLabel">
-                        {{ 'Department / Designation (Optional)' if active_role == 'staff' else 'Student ID / Roll No. (Optional)' }}
+                        {{ 'Staff / Faculty ID (Optional)' if active_role == 'staff' else 'Student ID / Roll No. (Optional)' }}
                     </label>
-                    <input type="text" class="form-control" id="student_identifier" name="student_identifier" placeholder="{{ 'e.g. Dept of Computer Science' if active_role == 'staff' else 'e.g. 2026-CS-042' }}">
+                    <input type="text" class="form-control" id="student_identifier" name="student_identifier" placeholder="{{ 'e.g. FAC-CS-108' if active_role == 'staff' else 'e.g. 2026-CS-042' }}">
                 </div>
 
                 <div class="mb-3">
@@ -100,8 +105,8 @@
             roleIcon.innerHTML = '<i class="fas fa-chalkboard-user"></i>';
             roleTitle.innerText = 'Faculty / Staff Registration';
             roleSubtitle.innerText = 'Create a faculty account to create classrooms and monitor student rankings';
-            identifierLabel.innerText = 'Department / Designation (Optional)';
-            identifierInput.placeholder = 'e.g. Dept of Computer Science';
+            identifierLabel.innerText = 'Staff / Faculty ID (Optional)';
+            identifierInput.placeholder = 'e.g. FAC-CS-108';
             submitBtnText.innerText = 'Create Faculty Account';
             loginLink.href = '{{ url_for("login_staff") }}';
         } else {

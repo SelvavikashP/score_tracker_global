@@ -10,6 +10,19 @@ DEFAULT_HEADERS = {
     'Accept-Language': 'en-US,en;q=0.9',
 }
 
+HTML_HEADERS = {
+    'User-Agent': DEFAULT_HEADERS['User-Agent'],
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Accept-Encoding': 'gzip, deflate',
+}
+
+KENKOOOO_HEADERS = {
+    'User-Agent': DEFAULT_HEADERS['User-Agent'],
+    'Accept': 'application/json',
+    'Accept-Encoding': 'gzip, deflate',
+}
+
 def extract_handle_and_canonical_url(input_str, platform):
     """
     Extracts the handle and returns both (handle, canonical_profile_url).
@@ -296,44 +309,111 @@ def fetch_codechef_data(handle):
         print(f"Error fetching CodeChef data for {handle}: {e}")
         return None
 
-def fetch_atcoder_data(handle):
-    """
-    Fetches AtCoder data using history API and Kenkoooo stats API.
-    """
+def _parse_atcoder_profile_html(html_text):
+    """Extracts Rating, Rank (table place), and Rated Matches from an AtCoder profile HTML page."""
+    rating = 0
+    total_contests = 0
+    global_rank = 0
     try:
-        # Check if user profile exists
-        profile_url = f"https://atcoder.jp/users/{handle}"
-        p_resp = requests.get(profile_url, headers=DEFAULT_HEADERS, timeout=10)
-        if p_resp.status_code != 200:
-            return None
+        soup = BeautifulSoup(html_text, 'html.parser')
+        for row in soup.select('table.dl-table tr'):
+            th = row.find('th')
+            td = row.find('td')
+            if not th or not td:
+                continue
+            label = th.get_text(strip=True).lower()
+            val_text = td.get_text(" ", strip=True)
+            if label == 'rating':
+                m = re.search(r'(\d+)', val_text)
+                if m:
+                    rating = int(m.group(1))
+            elif label == 'rated matches':
+                m = re.search(r'(\d+)', val_text)
+                if m:
+                    total_contests = int(m.group(1))
+            elif label == 'rank':
+                m = re.search(r'(\d+)', val_text)
+                if m:
+                    global_rank = int(m.group(1))
+    except Exception:
+        pass
+    return rating, global_rank, total_contests
 
-        # Fetch contest history
-        url = f"https://atcoder.jp/users/{handle}/history/json"
+
+def fetch_atcoder_data(handle, error_out=None):
+    """
+    Fetches AtCoder data using profile HTML, history JSON API, and Kenkoooo stats API.
+    Resilient to individual endpoint blocks (e.g. HTML 403 while JSON APIs succeed).
+    """
+    def _set_err(msg):
+        if isinstance(error_out, dict):
+            error_out['error'] = msg
+
+    try:
+        profile_ok = False
+        history_ok = False
+        kenkoooo_ok = False
+        errors = []
+
         rating = 0
         global_rank = 0
         total_contests = 0
+        recent_problems = 0
+
+        # 1. Check profile HTML page (with proper HTML headers)
+        profile_url = f"https://atcoder.jp/users/{handle}"
         try:
-            h_resp = requests.get(url, headers=DEFAULT_HEADERS, timeout=10)
+            p_resp = requests.get(profile_url, headers=HTML_HEADERS, timeout=10)
+            if p_resp.status_code == 404:
+                _set_err(f'AtCoder user "{handle}" was not found (404).')
+                return None
+            if p_resp.status_code == 200:
+                profile_ok = True
+                h_rating, h_rank, h_contests = _parse_atcoder_profile_html(p_resp.text)
+                rating = h_rating
+                global_rank = h_rank
+                total_contests = h_contests
+            else:
+                errors.append(f"Profile page HTTP {p_resp.status_code}")
+        except Exception as e:
+            errors.append(f"Profile page error: {type(e).__name__}")
+
+        # 2. Fetch contest history JSON independently
+        history_url = f"https://atcoder.jp/users/{handle}/history/json"
+        try:
+            h_resp = requests.get(history_url, headers=DEFAULT_HEADERS, timeout=10)
             if h_resp.status_code == 200:
                 history = h_resp.json()
-                if isinstance(history, list) and history:
-                    latest = history[-1]
-                    rating = latest.get("NewRating", 0)
-                    global_rank = latest.get("Place", 0)
-                    total_contests = len(history)
-        except Exception:
-            pass
+                if isinstance(history, list):
+                    history_ok = True
+                    if history:
+                        latest = history[-1]
+                        rating = int(latest.get("NewRating", rating) or 0)
+                        global_rank = int(latest.get("Place", global_rank) or 0)
+                        total_contests = len(history)
+            else:
+                errors.append(f"History API HTTP {h_resp.status_code}")
+        except Exception as e:
+            errors.append(f"History API error: {type(e).__name__}")
 
-        # Fetch solved problems count via Kenkoooo API
-        recent_problems = 0
+        # 3. Fetch solved problems count via Kenkoooo API (requires gzip encoding + realistic UA)
         try:
             ac_url = f"https://kenkoooo.com/atcoder/atcoder-api/v3/user/ac_rank?user={handle}"
-            ac_resp = requests.get(ac_url, headers=DEFAULT_HEADERS, timeout=10)
+            ac_resp = requests.get(ac_url, headers=KENKOOOO_HEADERS, timeout=10)
             if ac_resp.status_code == 200:
                 ac_data = ac_resp.json()
-                recent_problems = ac_data.get("count", 0)
-        except Exception:
-            pass
+                if isinstance(ac_data, dict) and 'count' in ac_data:
+                    kenkoooo_ok = True
+                    recent_problems = int(ac_data.get("count", 0) or 0)
+            else:
+                errors.append(f"Kenkoooo API HTTP {ac_resp.status_code}")
+        except Exception as e:
+            errors.append(f"Kenkoooo API error: {type(e).__name__}")
+
+        if not (profile_ok or history_ok or kenkoooo_ok):
+            reason = "; ".join(errors) if errors else "All AtCoder endpoints failed to respond."
+            _set_err(f"Could not fetch AtCoder data ({reason}).")
+            return None
 
         # Rating color / rank title for AtCoder
         def atcoder_color_rank(r):
@@ -357,6 +437,7 @@ def fetch_atcoder_data(handle):
         }
     except Exception as e:
         print(f"Error fetching AtCoder data for {handle}: {e}")
+        _set_err(f"Unexpected AtCoder fetch error: {e}")
         return None
 
 def fetch_hackerrank_data(handle):
@@ -413,17 +494,19 @@ def fetch_hackerrank_data(handle):
         print(f"Error fetching HackerRank data for {handle}: {e}")
         return None
 
-def fetch_user_data(url_or_handle, platform):
+def fetch_user_data_with_error(url_or_handle, platform):
     """
-    General function to fetch user data based on platform and URL or handle.
+    Fetches user data and returns (data_dict_or_none, error_message_or_none).
     """
     handle, canonical_url = extract_handle_and_canonical_url(url_or_handle, platform)
     if not handle:
-        print(f"Error: Could not extract handle for {platform} from {url_or_handle}")
-        return None
+        msg = f"Could not extract handle for {platform} from '{url_or_handle}'"
+        print(f"Error: {msg}")
+        return None, msg
 
     p = platform.strip().lower()
     data = None
+    error_holder = {}
     try:
         if p == "codeforces":
             data = fetch_codeforces_data(handle)
@@ -432,13 +515,26 @@ def fetch_user_data(url_or_handle, platform):
         elif p == "codechef":
             data = fetch_codechef_data(handle)
         elif p == "atcoder":
-            data = fetch_atcoder_data(handle)
+            data = fetch_atcoder_data(handle, error_out=error_holder)
         elif p == "hackerrank":
             data = fetch_hackerrank_data(handle)
+        else:
+            return None, f"Unsupported platform: {platform}"
     except Exception as e:
         print(f"Critical error fetching {platform} data: {e}")
+        return None, f"Error fetching {platform} data: {e}"
 
     if data:
         data["canonical_url"] = canonical_url
         data["handle"] = handle
+        return data, None
+
+    return None, error_holder.get('error') or f"{platform} returned empty or invalid response (handle may not exist or platform blocked the request)."
+
+
+def fetch_user_data(url_or_handle, platform):
+    """
+    General function to fetch user data based on platform and URL or handle.
+    """
+    data, _ = fetch_user_data_with_error(url_or_handle, platform)
     return data

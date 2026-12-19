@@ -21,7 +21,8 @@ import os
 import sys
 import unittest
 import io
-import pandas as pd
+from unittest.mock import patch, MagicMock
+import openpyxl
 from datetime import datetime, timezone
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -34,6 +35,7 @@ import mongo_db
 mock_client = mongomock.MongoClient()
 mongo_db._mongo_client = mock_client
 mongo_db._mongo_db = mock_client['score_tracker_test']
+mongo_db._local_credentials_enabled = False
 
 from config import Config
 from app import app
@@ -46,7 +48,7 @@ from mongo_db import (
 from models_mongo import (
     User, Classroom, ClassroomMembership, PlatformProfile,
     PerformanceSnapshot, RemovalRequest, AuditLog, PasswordReset,
-    BulkImport, normalize_email
+    BulkImport, ClassroomJoinRequest, AdminNotification, normalize_email
 )
 from bulk_import_service import parse_bulk_file, execute_bulk_enrollment, generate_bulk_result_excel
 from scoring import compute_profile_score
@@ -300,17 +302,21 @@ class TestMongoDBEnterpriseScoreTracker(unittest.TestCase):
         existing_student = self.__class__.test_student
 
         # Create sample Excel workbook in memory
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(["Email", "Name", "Student_ID"])
         df_data = [
-            {"Email": f"bulk_new1_{self.test_tag}@example.com", "Name": "Alice Walker", "Student_ID": "CS-101"},
-            {"Email": f"bulk_new2_{self.test_tag}@example.com", "Name": "Bob Ross", "Student_ID": "CS-102"},
-            {"Email": existing_student.email, "Name": "Grace Hopper", "Student_ID": "2026-CS-001"},  # Already enrolled
-            {"Email": f"bulk_new1_{self.test_tag}@example.com", "Name": "Alice Duplicate", "Student_ID": "CS-101"},  # Duplicate in file
-            {"Email": "not-an-email", "Name": "Invalid Guy", "Student_ID": "CS-999"},  # Invalid email
-            {"Email": Config.INITIAL_ADMIN_EMAIL, "Name": "Admin Person", "Student_ID": "ADMIN-01"}  # Wrong role
+            [f"bulk_new1_{self.test_tag}@example.com", "Alice Walker", "CS-101"],
+            [f"bulk_new2_{self.test_tag}@example.com", "Bob Ross", "CS-102"],
+            [existing_student.email, "Grace Hopper", "2026-CS-001"],  # Already enrolled
+            [f"bulk_new1_{self.test_tag}@example.com", "Alice Duplicate", "CS-101"],  # Duplicate in file
+            ["not-an-email", "Invalid Guy", "CS-999"],  # Invalid email
+            [Config.INITIAL_ADMIN_EMAIL, "Admin Person", "ADMIN-01"]  # Wrong role
         ]
-        df = pd.DataFrame(df_data)
+        for row in df_data:
+            ws.append(row)
         excel_buffer = io.BytesIO()
-        df.to_excel(excel_buffer, index=False, engine='openpyxl')
+        wb.save(excel_buffer)
         excel_buffer.seek(0)
 
         with self.client.session_transaction() as sess:
@@ -659,6 +665,494 @@ class TestMongoDBEnterpriseScoreTracker(unittest.TestCase):
         resp_sf_route = self.client.get(f"/classroom/{classroom.id}", follow_redirects=False)
         self.assertEqual(resp_sf_route.status_code, 302)
         self.assertIn(f"/staff/classroom/{classroom.id}", resp_sf_route.headers.get('Location', ''))
+
+    def test_16_regression_fixes(self):
+        """Verify fixes for snapshot_date rendering, student_identifier without full_name, admin status toggle, and dashboards."""
+        admin = User.find_by_email(Config.INITIAL_ADMIN_EMAIL)
+        staff = User.find_by_email(f"staff_{self.test_tag}@university.edu")
+        classroom = self.__class__.test_classroom
+        student = self.__class__.test_student
+
+        # 1. Staff student detail renders snapshots cleanly (snapshot_date is a string)
+        with self.client.session_transaction() as sess:
+            sess['user_id'] = staff.id
+            sess['username'] = staff.username
+            sess['role'] = 'staff'
+        detail_resp = self.client.get(f"/staff/student/{student.id}")
+        self.assertEqual(detail_resp.status_code, 200)
+        self.assertIn(b"2026-09-23", detail_resp.data)
+
+        # 2. Adding student with student_identifier but empty full_name preserves identifier
+        no_name_email = f"noid_issue_{self.test_tag}@university.edu"
+        add_resp = self.client.post(f"/staff/classroom/{classroom.id}/student/add", data={
+            'student_email': no_name_email,
+            'full_name': '',
+            'student_identifier': 'ROLL-777'
+        }, follow_redirects=True)
+        self.assertEqual(add_resp.status_code, 200)
+        created_stu = User.find_by_email(no_name_email)
+        self.assertIsNotNone(created_stu)
+        self.assertEqual(created_stu.student_identifier, 'ROLL-777')
+
+        # 3. Admin dashboard & toggle user status POST
+        with self.client.session_transaction() as sess:
+            sess['user_id'] = admin.id
+            sess['username'] = admin.username
+            sess['role'] = 'admin'
+        admin_dash = self.client.get('/admin/dashboard')
+        self.assertEqual(admin_dash.status_code, 200)
+
+        toggle_resp = self.client.post(f"/admin/user/{created_stu.id}/toggle-status", follow_redirects=True)
+        self.assertEqual(toggle_resp.status_code, 200)
+        self.assertFalse(User.find_by_id(created_stu.id).is_active)
+
+    def test_17_permanent_seeded_logins(self):
+        """Verify permanent seeded Super Admin, Staff (admin), and Student logins work on their portals."""
+        cases = [
+            ('/login/admin', 'selvavikashuser', 'Asdf@1234', 'admin', '/admin/dashboard'),
+            ('/login/staff', 'admin', 'Asdf@1234', 'staff', '/staff/dashboard'),
+            ('/login/student', 'student', 'Asdf@1234', 'student', '/student/dashboard'),
+        ]
+        for route, username, password, expected_role, expected_redirect in cases:
+            with self.client.session_transaction() as sess:
+                sess.clear()
+            resp = self.client.post(route, data={
+                'email': username,
+                'password': password,
+                'target_role': expected_role
+            }, follow_redirects=False)
+            self.assertEqual(resp.status_code, 302, f"Login failed for {username} at {route}")
+            self.assertIn(expected_redirect, resp.headers.get('Location', ''))
+
+    def test_18_classroom_room_code_search_and_join_request_workflow(self):
+        """Verify staff classroom room_code creation/sharing, student search by name/code/link, and staff accept/decline."""
+        staff = User.find_by_username('admin')
+        self.assertIsNotNone(staff)
+        self.assertEqual(staff.role, 'staff')
+
+        # Create a dedicated student for join request testing
+        stu_email = f"joiner_{self.test_tag}@university.edu"
+        joiner = User.create({
+            'email': stu_email,
+            'username': f"joiner_{self.test_tag}",
+            'full_name': 'Joiner Student',
+            'password_hash': generate_password_hash('Asdf@1234'),
+            'role': 'student',
+            'is_active': True,
+            'is_email_verified': True,
+            'must_change_password': False
+        })
+
+        # 1. Staff creates a classroom with custom room_code
+        custom_code = f"DSA{int(datetime.now().timestamp()) % 10000}"
+        room_name = f"DSA Masters {self.test_tag}"
+        with self.client.session_transaction() as sess:
+            sess.clear()
+            sess['user_id'] = staff.id
+            sess['username'] = staff.username
+            sess['role'] = 'staff'
+
+        create_resp = self.client.post('/staff/classroom/create', data={
+            'name': room_name,
+            'room_code': custom_code,
+            'description': 'Competitive DSA cohort'
+        }, follow_redirects=True)
+        self.assertEqual(create_resp.status_code, 200)
+        self.assertIn(custom_code.encode(), create_resp.data)
+
+        created_room = Classroom.find_by_room_code(custom_code)
+        self.assertIsNotNone(created_room)
+        self.assertEqual(created_room.name, room_name)
+
+        # 2. Student searches by room name & room code and opens shared link
+        with self.client.session_transaction() as sess:
+            sess.clear()
+            sess['user_id'] = joiner.id
+            sess['username'] = joiner.username
+            sess['role'] = 'student'
+
+        search_resp = self.client.get(f"/student/dashboard?room_name={room_name}&room_code={custom_code}")
+        self.assertEqual(search_resp.status_code, 200)
+        self.assertIn(room_name.encode(), search_resp.data)
+        self.assertIn(custom_code.encode(), search_resp.data)
+
+        link_resp = self.client.get(f"/classroom/join/{custom_code}")
+        self.assertEqual(link_resp.status_code, 200)
+        self.assertIn(b"Request to Join Classroom", link_resp.data)
+
+        # 3. Student submits join request
+        req_resp = self.client.post('/student/classroom/request-join', data={
+            'classroom_id': created_room.id,
+            'message': 'Please admit me to DSA Masters'
+        }, follow_redirects=True)
+        self.assertEqual(req_resp.status_code, 200)
+
+        pending = ClassroomJoinRequest.find_pending_one(created_room.id, joiner.id)
+        self.assertIsNotNone(pending)
+        self.assertEqual(pending.status, 'pending')
+
+        # Not yet a member before staff acceptance
+        self.assertIsNone(ClassroomMembership.find_one(created_room.id, joiner.id))
+
+        # 4. Unrelated staff B cannot approve Staff's join request (403)
+        staff_b = User.find_by_email(f"staff_b_{self.test_tag}@university.edu")
+        if staff_b:
+            with self.client.session_transaction() as sess:
+                sess['user_id'] = staff_b.id
+                sess['username'] = staff_b.username
+                sess['role'] = 'staff'
+            idor_resp = self.client.post(f"/staff/join-requests/{pending.id}/action", data={'action': 'approve'})
+            self.assertEqual(idor_resp.status_code, 403)
+
+        # 5. Owning staff accepts the student
+        with self.client.session_transaction() as sess:
+            sess['user_id'] = staff.id
+            sess['username'] = staff.username
+            sess['role'] = 'staff'
+
+        staff_dash = self.client.get('/staff/dashboard')
+        self.assertEqual(staff_dash.status_code, 200)
+        self.assertIn(joiner.email.encode(), staff_dash.data)
+
+        approve_resp = self.client.post(
+            f"/staff/join-requests/{pending.id}/action",
+            data={'action': 'approve'},
+            follow_redirects=True
+        )
+        self.assertEqual(approve_resp.status_code, 200)
+
+        updated_req = ClassroomJoinRequest.find_by_id(pending.id)
+        self.assertEqual(updated_req.status, 'approved')
+        mem = ClassroomMembership.find_one(created_room.id, joiner.id)
+        self.assertIsNotNone(mem)
+        self.assertEqual(mem.status, 'active')
+
+    def test_19_atcoder_fetch_fallback_and_sync_processing(self):
+        """Verify AtCoder resilient fetching (even on 403 HTML block) and student sync routes."""
+        from api_utils import fetch_atcoder_data, fetch_user_data_with_error
+
+        def fake_resp(status_code, json_data=None, text=''):
+            m = MagicMock()
+            m.status_code = status_code
+            m.text = text
+            m.json.return_value = json_data
+            return m
+
+        # Case 1: HTML profile returns 403, but history/json & kenkoooo succeed
+        def mock_get_403_html(url, **kwargs):
+            if '/history/json' in url:
+                return fake_resp(200, json_data=[
+                    {'NewRating': 1420, 'Place': 350},
+                    {'NewRating': 1685, 'Place': 120}
+                ])
+            if 'kenkoooo.com' in url:
+                return fake_resp(200, json_data={'count': 412, 'rank': 999})
+            return fake_resp(403, text='Forbidden')
+
+        with patch('api_utils.requests.get', side_effect=mock_get_403_html):
+            res = fetch_atcoder_data('chokudai')
+            self.assertIsNotNone(res)
+            self.assertEqual(res['rating'], 1685)
+            self.assertEqual(res['rank'], 'Blue')
+            self.assertEqual(res['global_rank'], 120)
+            self.assertEqual(res['recent_problems'], 412)
+            self.assertEqual(res['total_contests'], 2)
+
+        # Case 2: HTML profile returns 200 with dl-table, history/json returns 403
+        sample_html = """
+        <table class="dl-table">
+            <tr><th>Rank</th><td>45th</td></tr>
+            <tr><th>Rating</th><td><span>2150</span></td></tr>
+            <tr><th>Rated Matches</th><td>38</td></tr>
+        </table>
+        """
+        def mock_get_html_only(url, **kwargs):
+            if '/history/json' in url or 'kenkoooo.com' in url:
+                return fake_resp(403)
+            return fake_resp(200, text=sample_html)
+
+        with patch('api_utils.requests.get', side_effect=mock_get_html_only):
+            res2 = fetch_atcoder_data('tourist')
+            self.assertIsNotNone(res2)
+            self.assertEqual(res2['rating'], 2150)
+            self.assertEqual(res2['rank'], 'Yellow')
+            self.assertEqual(res2['global_rank'], 45)
+            self.assertEqual(res2['total_contests'], 38)
+
+        # Case 3: 404 returns None with clear error
+        with patch('api_utils.requests.get', return_value=fake_resp(404)):
+            data, err = fetch_user_data_with_error('nonexistent_user_xyz', 'AtCoder')
+            self.assertIsNone(data)
+            self.assertIn('404', err)
+
+        # Case 4: Student connects AtCoder profile and triggers Sync Now & Sync All
+        student = User.find_by_username('student')
+        with self.client.session_transaction() as sess:
+            sess.clear()
+            sess['user_id'] = student.id
+            sess['username'] = student.username
+            sess['role'] = 'student'
+
+        with patch('api_utils.requests.get', side_effect=mock_get_403_html):
+            add_resp = self.client.post('/student/profile/add', data={
+                'platform': 'AtCoder',
+                'profile_url': 'https://atcoder.jp/users/chokudai'
+            }, follow_redirects=True)
+            self.assertEqual(add_resp.status_code, 200)
+
+            prof = PlatformProfile.find_one(student.id, 'AtCoder')
+            self.assertIsNotNone(prof)
+            self.assertEqual(prof.sync_status, 'success')
+            self.assertEqual(prof.rating, 1685)
+            self.assertEqual(prof.recent_problems, 412)
+
+            sync_one = self.client.post(f'/student/profile/sync/{prof.id}', follow_redirects=True)
+            self.assertEqual(sync_one.status_code, 200)
+            self.assertIn(b'Updated stats for AtCoder', sync_one.data)
+
+            sync_all = self.client.post('/student/sync-all', follow_redirects=True)
+            self.assertEqual(sync_all.status_code, 200)
+            self.assertIn(b'Synchronized 1 of 1 platform profiles', sync_all.data)
+
+    def test_20_profile_editing_and_local_persistence(self):
+        """Verify profile editing for admin/staff/student and local disk DB persistence roundtrip."""
+        import tempfile
+        import mongo_db as mdb
+
+        # 1. Student edits profile (name, email, dept, ID) and persists across logout/login
+        stu = User.create({
+            'email': f"prof_edit_{self.test_tag}@university.edu",
+            'username': f"prof_edit_{self.test_tag}",
+            'full_name': 'Old Name',
+            'password_hash': generate_password_hash('Asdf@1234'),
+            'role': 'student',
+            'is_active': True,
+            'is_email_verified': True,
+            'must_change_password': False
+        })
+
+        with self.client.session_transaction() as sess:
+            sess.clear()
+            sess['user_id'] = stu.id
+            sess['username'] = stu.username
+            sess['role'] = 'student'
+
+        new_email = f"prof_updated_{self.test_tag}@university.edu"
+        resp = self.client.post('/profile', data={
+            'full_name': 'Updated Student Name',
+            'username': stu.username,
+            'email': new_email,
+            'department': 'Computer Science',
+            'student_identifier': '2026-CSE-901'
+        }, follow_redirects=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn(b'Updated Student Name', resp.data)
+        self.assertIn(b'Computer Science', resp.data)
+        self.assertIn(b'2026-CSE-901', resp.data)
+
+        # Logout and re-login with updated email
+        self.client.get('/logout', follow_redirects=True)
+        relogin = self.client.post('/login/student', data={
+            'email': new_email,
+            'password': 'Asdf@1234',
+            'target_role': 'student'
+        }, follow_redirects=False)
+        self.assertEqual(relogin.status_code, 302)
+
+        refreshed = User.find_by_id(stu.id)
+        self.assertEqual(refreshed.full_name, 'Updated Student Name')
+        self.assertEqual(refreshed.department, 'Computer Science')
+        self.assertEqual(refreshed.student_identifier, '2026-CSE-901')
+
+        # 2. Staff can also edit Name, Email, Dept, and Staff ID
+        staff = User.find_by_username('admin')
+        with self.client.session_transaction() as sess:
+            sess.clear()
+            sess['user_id'] = staff.id
+            sess['username'] = staff.username
+            sess['role'] = 'staff'
+
+        staff_resp = self.client.post('/profile', data={
+            'full_name': 'Prof. Admin Updated',
+            'username': staff.username,
+            'email': staff.email,
+            'department': 'Information Technology',
+            'student_identifier': 'FAC-IT-01'
+        }, follow_redirects=True)
+        self.assertEqual(staff_resp.status_code, 200)
+        staff_after = User.find_by_id(staff.id)
+        self.assertEqual(staff_after.department, 'Information Technology')
+        self.assertEqual(staff_after.student_identifier, 'FAC-IT-01')
+
+        # 3. Admin can access & edit /profile (dept/ID optional for admin)
+        admin_user = User.find_by_username('selvavikashuser')
+        with self.client.session_transaction() as sess:
+            sess.clear()
+            sess['user_id'] = admin_user.id
+            sess['username'] = admin_user.username
+            sess['role'] = 'admin'
+
+        adm_resp = self.client.post('/profile', data={
+            'full_name': 'Super Admin Updated',
+            'username': admin_user.username,
+            'email': admin_user.email,
+            'department': 'Administration',
+            'student_identifier': 'ADM-001'
+        }, follow_redirects=True)
+        self.assertEqual(adm_resp.status_code, 200)
+        self.assertEqual(User.find_by_id(admin_user.id).department, 'Administration')
+
+        # 4. Local DB persistence snapshot save/load roundtrip
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snap_path = os.path.join(tmpdir, 'local_test_db.json')
+            orig_path = mdb.LOCAL_DEV_DB_PATH
+            orig_flag = mdb._using_local_dev_store
+            try:
+                mdb.LOCAL_DEV_DB_PATH = snap_path
+                mdb._using_local_dev_store = True
+                mdb.save_local_dev_db()
+                self.assertTrue(os.path.isfile(snap_path))
+
+                fresh_client = mongomock.MongoClient()
+                fresh_db = fresh_client['score_tracker_restore_test']
+                mdb._load_local_dev_db(fresh_db)
+                restored_user = fresh_db['users'].find_one({'email_normalized': new_email})
+                self.assertIsNotNone(restored_user)
+                self.assertEqual(restored_user['department'], 'Computer Science')
+                self.assertEqual(restored_user['student_identifier'], '2026-CSE-901')
+            finally:
+                mdb.LOCAL_DEV_DB_PATH = orig_path
+                mdb._using_local_dev_store = orig_flag
+
+    def test_21_single_admin_enforcement_and_new_user_notifications(self):
+        """Verify only 1 admin user is allowed and new staff/student creation notifies Admin."""
+        # 1. Model-level guard prevents creating a second admin
+        with self.assertRaises(ValueError):
+            User.create({
+                'email': f"second_admin_{self.test_tag}@university.edu",
+                'username': f"second_admin_{self.test_tag}",
+                'password_hash': generate_password_hash('Asdf@1234'),
+                'role': 'admin'
+            })
+
+        admin_user = User.find_by_username('selvavikashuser')
+        with self.client.session_transaction() as sess:
+            sess.clear()
+            sess['user_id'] = admin_user.id
+            sess['username'] = admin_user.username
+            sess['role'] = 'admin'
+
+        # 2. Admin route rejects role='admin'
+        block_resp = self.client.post('/admin/user/create', data={
+            'full_name': 'Rogue Admin',
+            'username': f"rogue_admin_{self.test_tag}",
+            'email': f"rogue_admin_{self.test_tag}@university.edu",
+            'password': 'Password123!',
+            'role': 'admin'
+        }, follow_redirects=True)
+        self.assertEqual(block_resp.status_code, 200)
+        self.assertIn(b'Only one Administrator account is allowed', block_resp.data)
+        self.assertEqual(User.count({'role': 'admin'}), 1)
+
+        # 3. Clear existing notifications, then create new staff & student -> admin notified
+        AdminNotification.mark_all_read()
+        before_unread = AdminNotification.unread_count()
+        self.assertEqual(before_unread, 0)
+
+        # Self-register a new student
+        with self.client.session_transaction() as sess:
+            sess.clear()
+        new_stu_email = f"notify_stu_{self.test_tag}@university.edu"
+        self.client.post('/signup', data={
+            'full_name': 'Notify Student',
+            'username': f"notify_stu_{self.test_tag}",
+            'email': new_stu_email,
+            'password': 'Password123!',
+            'role': 'student',
+            'department': 'ECE',
+            'student_identifier': 'ECE-101'
+        }, follow_redirects=False)
+
+        # Self-register a new staff
+        with self.client.session_transaction() as sess:
+            sess.clear()
+        new_staff_email = f"notify_staff_{self.test_tag}@university.edu"
+        self.client.post('/signup', data={
+            'full_name': 'Notify Staff',
+            'username': f"notify_staff_{self.test_tag}",
+            'email': new_staff_email,
+            'password': 'Password123!',
+            'role': 'staff',
+            'department': 'CSE',
+            'student_identifier': 'FAC-501'
+        }, follow_redirects=False)
+
+        # Verify Admin receives 2 unread notifications
+        self.assertEqual(AdminNotification.unread_count(), 2)
+        notifs = AdminNotification.find_all(limit=10)
+        emails_notified = {n.email for n in notifs}
+        self.assertIn(new_stu_email, emails_notified)
+        self.assertIn(new_staff_email, emails_notified)
+
+        # Admin sees them on /admin/dashboard and can mark all read
+        with self.client.session_transaction() as sess:
+            sess.clear()
+            sess['user_id'] = admin_user.id
+            sess['username'] = admin_user.username
+            sess['role'] = 'admin'
+
+        dash = self.client.get('/admin/dashboard')
+        self.assertEqual(dash.status_code, 200)
+        self.assertIn(b'Notify Student', dash.data)
+        self.assertIn(b'Notify Staff', dash.data)
+
+        mark_all = self.client.post('/admin/notifications/read-all', follow_redirects=True)
+        self.assertEqual(mark_all.status_code, 200)
+        self.assertEqual(AdminNotification.unread_count(), 0)
+
+    def test_22_local_credentials_store(self):
+        """Verify local-only credentials file updates on create, login, password update, and delete."""
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_cred_path = os.path.join(tmpdir, 'local_credentials.json')
+            with patch.object(mongo_db, 'LOCAL_CREDENTIALS_PATH', temp_cred_path), \
+                 patch.object(mongo_db, '_is_local_credentials_active', return_value=True):
+                created = User.create({
+                    'email': f"cred_{self.test_tag}@university.edu",
+                    'username': f"cred_{self.test_tag}",
+                    'full_name': 'Cred User',
+                    'password_hash': generate_password_hash('InitPass1!'),
+                    'raw_password': 'InitPass1!',
+                    'role': 'student'
+                })
+                with open(temp_cred_path, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                self.assertEqual(len(data['accounts']), 1)
+                self.assertEqual(data['accounts'][0]['username'], f"cred_{self.test_tag}")
+                self.assertEqual(data['accounts'][0]['password'], 'InitPass1!')
+
+                # Simulate password update
+                created.set_password('UpdatedPass2!')
+                with open(temp_cred_path, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                self.assertEqual(data['accounts'][0]['password'], 'UpdatedPass2!')
+                self.assertEqual(data['accounts'][0]['last_event'], 'password_updated')
+
+                # Simulate login update
+                created.update_last_login()
+                mongo_db.record_local_credential(created, raw_password='UpdatedPass2!', event='login')
+                with open(temp_cred_path, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                self.assertEqual(data['accounts'][0]['last_event'], 'login')
+                self.assertIsNotNone(data['accounts'][0]['last_login_at'])
+
+                # Delete user removes entry
+                User.delete_by_id(created.id)
+                with open(temp_cred_path, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                self.assertEqual(len(data['accounts']), 0)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

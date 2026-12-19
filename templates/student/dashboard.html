@@ -8,15 +8,22 @@
         <span class="badge bg-primary-subtle text-primary mb-1 fw-bold px-3 py-1 rounded-pill">Student Portal</span>
         <h1 class="fw-black mb-1 display-6">{{ student.full_name or student.username }}</h1>
         <p class="text-secondary small mb-0">
+            {% if student.department %}<span>{{ student.department }} &bull; </span>{% endif %}
             {% if student.student_identifier %}<span>ID: <strong>{{ student.student_identifier }}</strong> &bull; </span>{% endif %}
             Tracked Coding Platforms &amp; Historical Performance
         </p>
     </div>
     <div class="col-lg-5 text-lg-end">
         <div class="d-flex flex-wrap gap-2 justify-content-lg-end">
-            <a href="{{ url_for('student_sync_profiles') }}" class="btn btn-outline-custom" title="Synchronize all connected platform handles">
-                <i class="fas fa-sync-alt text-primary"></i>Sync Stats
+            <a href="{{ url_for('edit_profile') }}" class="btn btn-outline-custom" title="Edit Personal Profile Details">
+                <i class="fas fa-user-pen text-info"></i>Edit Profile
             </a>
+            <form method="POST" action="{{ url_for('student_sync_profiles') }}" class="d-inline sync-action-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="btn btn-outline-custom sync-submit-btn" title="Synchronize all connected platform handles">
+                    <i class="fas fa-sync-alt text-primary"></i><span>Sync Stats</span>
+                </button>
+            </form>
             <a href="{{ url_for('download_student_report', student_id=student.id) }}" class="btn btn-outline-custom" title="Download your complete performance spreadsheet">
                 <i class="fas fa-file-excel text-success"></i>Export (.xlsx)
             </a>
@@ -26,6 +33,18 @@
         </div>
     </div>
 </div>
+
+{% if not student.department or not student.student_identifier %}
+<div class="alert alert-info alert-custom d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2 py-3 px-4 mb-4">
+    <div>
+        <i class="fas fa-id-card me-2 text-info"></i>
+        <strong>Complete Your Student Profile:</strong> Please add your Name, Email ID, Department, and Student ID / Roll No.
+    </div>
+    <a href="{{ url_for('edit_profile') }}" class="btn btn-sm btn-primary text-nowrap">
+        <i class="fas fa-user-pen me-1"></i>Update Profile
+    </a>
+</div>
+{% endif %}
 
 <!-- Quick Statistics Overview -->
 <div class="row g-3 mb-4">
@@ -90,14 +109,20 @@
                         </button>
                         <ul class="dropdown-menu dropdown-menu-end shadow" style="background: var(--bg-card); border: 1px solid var(--border-subtle);">
                             <li>
-                                <a class="dropdown-item small text-primary" href="{{ url_for('student_sync_profile', profile_id=profile.id) }}">
-                                    <i class="fas fa-sync-alt me-2"></i>Sync Now
-                                </a>
+                                <form method="POST" action="{{ url_for('student_sync_profile', profile_id=profile.id) }}" class="sync-action-form">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="dropdown-item small text-primary sync-submit-btn">
+                                        <i class="fas fa-sync-alt me-2"></i><span>Sync Now</span>
+                                    </button>
+                                </form>
                             </li>
                             <li>
-                                <a class="dropdown-item small text-danger" href="{{ url_for('student_delete_profile', profile_id=profile.id) }}" onclick="return confirm('Disconnect {{ profile.platform }} profile ({{ profile.handle }})?');">
-                                    <i class="fas fa-trash-alt me-2"></i>Remove Profile
-                                </a>
+                                <form method="POST" action="{{ url_for('student_delete_profile', profile_id=profile.id) }}" onsubmit="return confirm('Disconnect {{ profile.platform }} profile ({{ profile.handle }})?');">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="dropdown-item small text-danger">
+                                        <i class="fas fa-trash-alt me-2"></i>Remove Profile
+                                    </button>
+                                </form>
                             </li>
                         </ul>
                     </div>
@@ -135,6 +160,11 @@
                     </span>
                     <span>{{ profile.last_synced_at.strftime('%Y-%m-%d %H:%M') if profile.last_synced_at else 'Never' }}</span>
                 </div>
+                {% if profile.sync_status == 'failed' and profile.sync_error %}
+                <div class="text-danger small mt-1" style="font-size: 0.72rem;">
+                    {{ profile.sync_error }}
+                </div>
+                {% endif %}
             </div>
         </div>
         {% else %}
@@ -174,6 +204,124 @@
             </div>
         </div>
     </div>
+</div>
+
+<!-- Find & Request to Join Classroom -->
+<div class="glass-card p-4 mb-4" id="joinClassroomSection">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 mb-3">
+        <div>
+            <h4 class="fw-bold mb-1 text-white"><i class="fas fa-door-open text-success me-2"></i>Join a Classroom</h4>
+            <p class="text-secondary small mb-0">Enter the Room Name and/or Room Code (or paste an invite link) shared by your instructor to request enrollment.</p>
+        </div>
+    </div>
+
+    <form method="GET" action="{{ url_for('student_dashboard') }}#joinClassroomSection" class="row g-2 align-items-end">
+        <div class="col-12 col-md-5">
+            <label for="findRoomName" class="form-label small">Room Name</label>
+            <input type="text" class="form-control" id="findRoomName" name="room_name" value="{{ search_name or '' }}" placeholder="e.g. Python Batch 2026-A">
+        </div>
+        <div class="col-12 col-md-5">
+            <label for="findRoomCode" class="form-label small">Room Code or Join Link</label>
+            <input type="text" class="form-control font-monospace" id="findRoomCode" name="room_code" value="{{ search_code or '' }}" placeholder="e.g. AB12CD or /classroom/join/AB12CD">
+        </div>
+        <div class="col-12 col-md-2 d-grid">
+            <button type="submit" class="btn btn-primary py-2">
+                <i class="fas fa-search me-1"></i>Find Class
+            </button>
+        </div>
+    </form>
+
+    {% if search_performed %}
+    <div class="mt-4 pt-3 border-top" style="border-color: var(--border-subtle) !important;">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <h6 class="fw-bold text-white mb-0">Matching Classrooms ({{ search_results|length }})</h6>
+            <a href="{{ url_for('student_dashboard') }}" class="small text-secondary text-decoration-none">Clear Search</a>
+        </div>
+        <div class="row g-3">
+            {% for item in search_results %}
+            {% set c = item.classroom %}
+            <div class="col-12 col-md-6">
+                <div class="p-3 rounded-3 h-100 d-flex flex-column justify-content-between" style="background: var(--bg-surface); border: 1px solid var(--border-subtle);">
+                    <div>
+                        <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
+                            <h6 class="fw-bold text-white mb-0">{{ c.name }}</h6>
+                            <span class="badge bg-dark border border-secondary text-info font-monospace">{{ c.room_code }}</span>
+                        </div>
+                        <p class="text-secondary small mb-2">
+                            Instructor: <strong>{{ (item.staff.full_name or item.staff.username) if item.staff else 'Faculty' }}</strong>
+                        </p>
+                        {% if c.description %}
+                        <p class="text-muted small mb-3">{{ c.description }}</p>
+                        {% endif %}
+                    </div>
+
+                    <div>
+                        {% if item.is_member %}
+                        <a href="{{ url_for('student_classroom_leaderboard', classroom_id=c.id) }}" class="btn btn-sm btn-outline-custom text-success w-100">
+                            <i class="fas fa-check-circle me-1"></i>Already Enrolled &mdash; View Leaderboard
+                        </a>
+                        {% elif item.is_pending %}
+                        <button type="button" class="btn btn-sm btn-outline-custom text-warning w-100" disabled>
+                            <i class="fas fa-hourglass-half me-1"></i>Join Request Pending Approval
+                        </button>
+                        {% else %}
+                        <form method="POST" action="{{ url_for('student_request_join_classroom') }}" class="d-flex gap-2">
+                            <input type="hidden" name="classroom_id" value="{{ c.id }}">
+                            <input type="text" name="message" class="form-control form-control-sm" maxlength="300" placeholder="Optional note (e.g. Roll No)">
+                            <button type="submit" class="btn btn-sm btn-success text-nowrap">
+                                <i class="fas fa-paper-plane me-1"></i>Request Join
+                            </button>
+                        </form>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+            {% else %}
+            <div class="col-12">
+                <div class="alert alert-warning py-2 px-3 small mb-0">
+                    <i class="fas fa-exclamation-circle me-1"></i>No active classroom found matching your Room Name / Room Code. Double-check the details shared by your instructor.
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    {% if join_requests and join_requests|length > 0 %}
+    <div class="mt-4 pt-3 border-top" style="border-color: var(--border-subtle) !important;">
+        <h6 class="fw-bold text-white mb-2"><i class="fas fa-clock-rotate-left text-info me-1"></i>My Join Requests</h6>
+        <div class="table-responsive">
+            <table class="table table-sm table-custom align-middle mb-0">
+                <thead>
+                    <tr>
+                        <th class="ps-2">Classroom</th>
+                        <th>Room Code</th>
+                        <th>Submitted</th>
+                        <th class="text-end pe-2">Status</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for jr in join_requests %}
+                    <tr>
+                        <td class="ps-2 fw-semibold text-white">{{ jr.classroom.name if jr.classroom else 'Classroom' }}</td>
+                        <td><code class="text-info">{{ jr.classroom.room_code if jr.classroom else '—' }}</code></td>
+                        <td class="text-muted small">{{ jr.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+                        <td class="text-end pe-2">
+                            {% if jr.status == 'pending' %}
+                            <span class="badge bg-warning text-dark">Pending Approval</span>
+                            {% elif jr.status == 'approved' %}
+                            <span class="badge bg-success-subtle text-success">Accepted</span>
+                            {% else %}
+                            <span class="badge bg-danger-subtle text-danger">Declined</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% endif %}
 </div>
 
 <!-- Assigned Classrooms -->
@@ -324,6 +472,20 @@
                 document.getElementById('modalSubmitBtn').disabled = true;
             });
         }
+
+        // Sync button processing feedback
+        document.querySelectorAll('.sync-action-form').forEach(syncForm => {
+            syncForm.addEventListener('submit', () => {
+                const btn = syncForm.querySelector('.sync-submit-btn');
+                if (btn) {
+                    const icon = btn.querySelector('i');
+                    const label = btn.querySelector('span');
+                    if (icon) icon.classList.add('fa-spin');
+                    if (label) label.textContent = 'Syncing...';
+                    setTimeout(() => { btn.disabled = true; }, 0);
+                }
+            });
+        });
     });
 </script>
 {% endblock %}

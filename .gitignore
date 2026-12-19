@@ -8,6 +8,7 @@ __pycache__/
 .env.*
 !.env.example
 User_data/.secret_key
+User_data/local_credentials.json
 
 # Databases & local sqlite files
 *.db
@@ -47,7 +48,7 @@ htmlcov/
 .vercel
 
 # Scratch, screenshots & legacy files
-index.html
+/index.html
 dump_db.py
 test_db.py
 test_mail.py

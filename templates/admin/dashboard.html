@@ -11,9 +11,15 @@
     </div>
     <div class="col-lg-5 text-lg-end">
         <div class="d-flex flex-wrap gap-2 justify-content-lg-end">
-            <a href="{{ url_for('admin_sync_all') }}" class="btn btn-outline-custom" title="Trigger full portal platform synchronization">
-                <i class="fas fa-sync-alt text-primary"></i>Sync All Profiles
+            <a href="{{ url_for('edit_profile') }}" class="btn btn-outline-custom" title="Edit Administrator Profile">
+                <i class="fas fa-user-pen text-info"></i>Edit Profile
             </a>
+            <form method="POST" action="{{ url_for('admin_sync_all') }}" class="d-inline">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="btn btn-outline-custom" title="Trigger full portal platform synchronization">
+                    <i class="fas fa-sync-alt text-primary"></i>Sync All Profiles
+                </button>
+            </form>
             <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#createStaffModal">
                 <i class="fas fa-user-plus"></i>Create Staff Account
             </button>
@@ -77,6 +83,76 @@
     </div>
 </div>
 
+<!-- New Staff & Student Account Notifications -->
+<div class="glass-card p-4 mb-4" id="adminNotificationsSection">
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <div>
+            <h5 class="fw-bold text-white mb-0">
+                <i class="fas fa-bell text-info me-2"></i>New User Account Notifications
+                {% if unread_notifications_count and unread_notifications_count > 0 %}
+                <span class="badge bg-danger rounded-pill ms-1">{{ unread_notifications_count }} New</span>
+                {% endif %}
+            </h5>
+            <small class="text-secondary">Real-time alerts whenever a new Staff or Student account is created</small>
+        </div>
+        {% if unread_notifications_count and unread_notifications_count > 0 %}
+        <form method="POST" action="{{ url_for('admin_mark_all_notifications_read') }}" class="d-inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="btn btn-sm btn-outline-custom">
+                <i class="fas fa-check-double text-success me-1"></i>Mark All Read
+            </button>
+        </form>
+        {% endif %}
+    </div>
+
+    {% if admin_notifications and admin_notifications|length > 0 %}
+    <div class="table-responsive" style="max-height: 300px; overflow-y: auto;">
+        <table class="table table-custom align-middle mb-0">
+            <thead>
+                <tr>
+                    <th class="ps-3">Created</th>
+                    <th>Role</th>
+                    <th>User</th>
+                    <th>Details</th>
+                    <th class="text-end pe-3">Status</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for n in admin_notifications %}
+                <tr>
+                    <td class="ps-3 text-muted small text-nowrap">{{ n.created_at.strftime('%Y-%m-%d %H:%M') if n.created_at else '' }}</td>
+                    <td class="text-nowrap">
+                        <span class="badge-role badge-role-{{ n.role }}">{{ n.role }}</span>
+                    </td>
+                    <td class="text-nowrap">
+                        <span class="fw-bold text-white">{{ n.full_name or n.username }}</span>
+                        <div class="text-muted small">@{{ n.username }} &bull; {{ n.email }}</div>
+                    </td>
+                    <td class="text-secondary small">{{ n.message }}</td>
+                    <td class="text-end pe-3 text-nowrap">
+                        {% if not n.is_read %}
+                        <form method="POST" action="{{ url_for('admin_mark_notification_read', notif_id=n.id) }}" class="d-inline">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="btn btn-sm btn-outline-custom text-info">
+                                <i class="fas fa-check me-1"></i>Mark Read
+                            </button>
+                        </form>
+                        {% else %}
+                        <span class="badge bg-success-subtle text-success small">Read</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="p-3 text-center text-muted border border-dashed rounded-3" style="border-color: var(--border-subtle) !important;">
+        <div class="small text-secondary">No new staff or student account creation notifications yet.</div>
+    </div>
+    {% endif %}
+</div>
+
 <!-- Pending Approvals & Removal Queue Panel -->
 <div class="glass-card p-4 mb-4" id="approvalsQueueSection">
     <div class="d-flex justify-content-between align-items-center mb-3">
@@ -114,15 +190,23 @@
                 <tr>
                     <td class="ps-3 text-muted small">{{ req.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
                     <td>
+                        {% if req.staff_member %}
                         <span class="fw-bold text-white">{{ req.staff_member.full_name or req.staff_member.username }}</span>
                         <div class="text-muted small">@{{ req.staff_member.username }}</div>
+                        {% else %}
+                        <span class="text-muted small">Deleted Staff</span>
+                        {% endif %}
                     </td>
                     <td>
+                        {% if req.student_member %}
                         <span class="fw-bold text-white">{{ req.student_member.full_name or req.student_member.username }}</span>
                         <div class="text-muted small">{{ req.student_member.email }}</div>
+                        {% else %}
+                        <span class="text-muted small">Deleted Student</span>
+                        {% endif %}
                     </td>
                     <td>
-                        <span class="badge bg-dark border border-secondary text-info">{{ req.classroom.name }}</span>
+                        <span class="badge bg-dark border border-secondary text-info">{{ req.classroom.name if req.classroom else 'Deleted Classroom' }}</span>
                     </td>
                     <td>
                         <span class="text-secondary small fst-italic">"{{ req.reason }}"</span>
@@ -132,7 +216,7 @@
                             <form method="POST" action="{{ url_for('admin_handle_removal_request', request_id=req.id) }}" style="display: inline;">
                                 <input type="hidden" name="action" value="approve">
                                 <input type="hidden" name="next" value="{{ url_for('admin_dashboard') }}">
-                                <button type="submit" class="btn btn-sm btn-success px-3" title="Approve Student Removal" onclick="return confirm('Confirm approval: Remove student {{ req.student_member.username }} from classroom {{ req.classroom.name }}?');">
+                                <button type="submit" class="btn btn-sm btn-success px-3" title="Approve Student Removal" onclick="return confirm('Confirm approval: Remove student {{ req.student_member.username if req.student_member else 'student' }} from classroom {{ req.classroom.name if req.classroom else 'classroom' }}?');">
                                     <i class="fas fa-check me-1"></i>Approve
                                 </button>
                             </form>
@@ -254,10 +338,10 @@
 <!-- 1. Total Students List Modal -->
 <div class="modal fade" id="studentsListModal" tabindex="-1" aria-labelledby="studentsListModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-xl">
-        <div class="modal-content glass-card border-0" style="background: var(--bg-card) !important;">
+        <div class="modal-content border-0">
             <div class="modal-header border-bottom" style="border-color: var(--border-subtle) !important;">
-                <div class="d-flex align-items-center gap-2">
-                    <div class="stat-icon position-static d-inline-flex" style="background: rgba(59, 130, 246, 0.15); color: #60a5fa; width: 38px; height: 38px;">
+                <div class="d-flex align-items-center gap-3">
+                    <div class="stat-icon position-static d-inline-flex" style="background: rgba(59, 130, 246, 0.15); color: #60a5fa; width: 40px; height: 40px;">
                         <i class="fas fa-user-graduate"></i>
                     </div>
                     <div>
@@ -267,10 +351,10 @@
                 </div>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
-            <div class="modal-body p-4">
+            <div class="modal-body">
                 <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-                    <input type="text" class="form-control form-control-sm w-auto flex-grow-1" id="studentModalSearch" placeholder="🔍 Search students by name, username, or email..." onkeyup="filterAdminModalTable('studentModalSearch', 'studentModalTable')">
-                    <a href="{{ url_for('admin_users') }}" class="btn btn-sm btn-primary">
+                    <input type="text" class="form-control form-control-sm flex-grow-1" style="min-width: 220px;" id="studentModalSearch" placeholder="🔍 Search students by name, username, or email..." onkeyup="filterAdminModalTable('studentModalSearch', 'studentModalTable')">
+                    <a href="{{ url_for('admin_users') }}" class="btn btn-sm btn-primary text-nowrap">
                         <i class="fas fa-users-gear me-1"></i>Manage in User Directory
                     </a>
                 </div>
@@ -288,33 +372,34 @@
                         </thead>
                         <tbody>
                             {% for s in students_list %}
+                            {% set pcount = s.platform_profiles_count %}
                             <tr>
-                                <td class="ps-3">
+                                <td class="ps-3 text-nowrap">
                                     <div class="d-flex align-items-center gap-2">
-                                        <div class="rounded-circle d-flex align-items-center justify-content-center fw-bold text-white" style="width: 34px; height: 34px; background: rgba(59, 130, 246, 0.25); border: 1px solid rgba(59, 130, 246, 0.4); font-size: 0.85rem;">
+                                        <div class="rounded-circle flex-shrink-0 d-flex align-items-center justify-content-center fw-bold text-white" style="width: 36px; height: 36px; min-width: 36px; background: rgba(59, 130, 246, 0.25); border: 1px solid rgba(59, 130, 246, 0.4); font-size: 0.82rem;">
                                             {{ (s.full_name or s.username)[:2]|upper }}
                                         </div>
                                         <div>
-                                            <span class="fw-bold text-white">{{ s.full_name or s.username }}</span>
+                                            <div class="fw-bold text-white">{{ s.full_name or s.username }}</div>
                                             <div class="text-muted small">@{{ s.username }}</div>
                                         </div>
                                     </div>
                                 </td>
-                                <td class="text-secondary small">{{ s.email }}</td>
-                                <td>
-                                    <span class="badge bg-dark border border-secondary text-info">
-                                        {{ s.platform_profiles.count() if s.platform_profiles else 0 }} Profiles
+                                <td class="text-secondary small text-nowrap">{{ s.email }}</td>
+                                <td class="text-nowrap">
+                                    <span class="badge bg-dark border border-secondary text-info px-2 py-1">
+                                        {{ pcount }} {{ 'Profile' if pcount == 1 else 'Profiles' }}
                                     </span>
                                 </td>
-                                <td>
+                                <td class="text-nowrap">
                                     {% if s.is_active %}
-                                    <span class="badge bg-success-subtle text-success fw-bold">Active</span>
+                                    <span class="badge bg-success-subtle text-success fw-bold px-2 py-1">Active</span>
                                     {% else %}
-                                    <span class="badge bg-danger-subtle text-danger fw-bold">Deactivated</span>
+                                    <span class="badge bg-danger-subtle text-danger fw-bold px-2 py-1">Deactivated</span>
                                     {% endif %}
                                 </td>
-                                <td class="text-muted small">{{ s.created_at.strftime('%Y-%m-%d') if s.created_at else 'N/A' }}</td>
-                                <td class="text-end pe-3">
+                                <td class="text-muted small text-nowrap">{{ s.created_at.strftime('%Y-%m-%d') if s.created_at else 'N/A' }}</td>
+                                <td class="text-end pe-3 text-nowrap">
                                     <a href="{{ url_for('admin_users') }}" class="btn btn-sm btn-outline-custom" title="Manage User in Directory">
                                         <i class="fas fa-gear text-info"></i>
                                     </a>
@@ -339,10 +424,10 @@
 <!-- 2. Staff / Faculty List Modal -->
 <div class="modal fade" id="staffListModal" tabindex="-1" aria-labelledby="staffListModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-xl">
-        <div class="modal-content glass-card border-0" style="background: var(--bg-card) !important;">
+        <div class="modal-content border-0">
             <div class="modal-header border-bottom" style="border-color: var(--border-subtle) !important;">
-                <div class="d-flex align-items-center gap-2">
-                    <div class="stat-icon position-static d-inline-flex" style="background: rgba(139, 92, 246, 0.15); color: #a78bfa; width: 38px; height: 38px;">
+                <div class="d-flex align-items-center gap-3">
+                    <div class="stat-icon position-static d-inline-flex" style="background: rgba(139, 92, 246, 0.15); color: #a78bfa; width: 40px; height: 40px;">
                         <i class="fas fa-chalkboard-user"></i>
                     </div>
                     <div>
@@ -352,10 +437,10 @@
                 </div>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
-            <div class="modal-body p-4">
+            <div class="modal-body">
                 <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-                    <input type="text" class="form-control form-control-sm w-auto flex-grow-1" id="staffModalSearch" placeholder="🔍 Search faculty by name, username, or email..." onkeyup="filterAdminModalTable('staffModalSearch', 'staffModalTable')">
-                    <button class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#createStaffModal">
+                    <input type="text" class="form-control form-control-sm flex-grow-1" style="min-width: 220px;" id="staffModalSearch" placeholder="🔍 Search faculty by name, username, or email..." onkeyup="filterAdminModalTable('staffModalSearch', 'staffModalTable')">
+                    <button class="btn btn-sm btn-primary text-nowrap" data-bs-toggle="modal" data-bs-target="#createStaffModal">
                         <i class="fas fa-user-plus me-1"></i>Provision New Staff
                     </button>
                 </div>
@@ -373,33 +458,34 @@
                         </thead>
                         <tbody>
                             {% for st in staff_list %}
+                            {% set ccount = staff_classrooms_count.get(st.id, 0) %}
                             <tr>
-                                <td class="ps-3">
+                                <td class="ps-3 text-nowrap">
                                     <div class="d-flex align-items-center gap-2">
-                                        <div class="rounded-circle d-flex align-items-center justify-content-center fw-bold text-white" style="width: 34px; height: 34px; background: rgba(139, 92, 246, 0.25); border: 1px solid rgba(139, 92, 246, 0.4); font-size: 0.85rem;">
+                                        <div class="rounded-circle flex-shrink-0 d-flex align-items-center justify-content-center fw-bold text-white" style="width: 36px; height: 36px; min-width: 36px; background: rgba(139, 92, 246, 0.25); border: 1px solid rgba(139, 92, 246, 0.4); font-size: 0.82rem;">
                                             {{ (st.full_name or st.username)[:2]|upper }}
                                         </div>
                                         <div>
-                                            <span class="fw-bold text-white">{{ st.full_name or st.username }}</span>
+                                            <div class="fw-bold text-white">{{ st.full_name or st.username }}</div>
                                             <div class="text-muted small">@{{ st.username }}</div>
                                         </div>
                                     </div>
                                 </td>
-                                <td class="text-secondary small">{{ st.email }}</td>
-                                <td>
-                                    <span class="badge bg-dark border border-secondary text-purple" style="color: #c084fc;">
-                                        {{ staff_classrooms_count.get(st.id, 0) }} Classrooms
+                                <td class="text-secondary small text-nowrap">{{ st.email }}</td>
+                                <td class="text-nowrap">
+                                    <span class="badge bg-dark border border-secondary text-purple px-2 py-1" style="color: #c084fc;">
+                                        {{ ccount }} {{ 'Classroom' if ccount == 1 else 'Classrooms' }}
                                     </span>
                                 </td>
-                                <td>
+                                <td class="text-nowrap">
                                     {% if st.is_active %}
-                                    <span class="badge bg-success-subtle text-success fw-bold">Active</span>
+                                    <span class="badge bg-success-subtle text-success fw-bold px-2 py-1">Active</span>
                                     {% else %}
-                                    <span class="badge bg-danger-subtle text-danger fw-bold">Deactivated</span>
+                                    <span class="badge bg-danger-subtle text-danger fw-bold px-2 py-1">Deactivated</span>
                                     {% endif %}
                                 </td>
-                                <td class="text-muted small">{{ st.created_at.strftime('%Y-%m-%d') if st.created_at else 'N/A' }}</td>
-                                <td class="text-end pe-3">
+                                <td class="text-muted small text-nowrap">{{ st.created_at.strftime('%Y-%m-%d') if st.created_at else 'N/A' }}</td>
+                                <td class="text-end pe-3 text-nowrap">
                                     <a href="{{ url_for('admin_users') }}" class="btn btn-sm btn-outline-custom" title="Manage Staff in Directory">
                                         <i class="fas fa-gear text-info"></i>
                                     </a>
@@ -424,10 +510,10 @@
 <!-- 3. Classrooms List Modal -->
 <div class="modal fade" id="classroomsListModal" tabindex="-1" aria-labelledby="classroomsListModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-xl">
-        <div class="modal-content glass-card border-0" style="background: var(--bg-card) !important;">
+        <div class="modal-content border-0">
             <div class="modal-header border-bottom" style="border-color: var(--border-subtle) !important;">
-                <div class="d-flex align-items-center gap-2">
-                    <div class="stat-icon position-static d-inline-flex" style="background: rgba(16, 185, 129, 0.15); color: #34d399; width: 38px; height: 38px;">
+                <div class="d-flex align-items-center gap-3">
+                    <div class="stat-icon position-static d-inline-flex" style="background: rgba(16, 185, 129, 0.15); color: #34d399; width: 40px; height: 40px;">
                         <i class="fas fa-school"></i>
                     </div>
                     <div>
@@ -437,15 +523,15 @@
                 </div>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
-            <div class="modal-body p-4">
+            <div class="modal-body">
                 <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-                    <input type="text" class="form-control form-control-sm w-auto flex-grow-1" id="classroomModalSearch" placeholder="🔍 Search classrooms by name or instructor..." onkeyup="filterAdminModalTable('classroomModalSearch', 'classroomModalTable')">
+                    <input type="text" class="form-control form-control-sm flex-grow-1" id="classroomModalSearch" placeholder="🔍 Search classrooms by name, room code, or instructor..." onkeyup="filterAdminModalTable('classroomModalSearch', 'classroomModalTable')">
                 </div>
                 <div class="table-responsive" style="max-height: 480px; overflow-y: auto;">
                     <table class="table table-custom align-middle mb-0" id="classroomModalTable">
                         <thead>
                             <tr>
-                                <th class="ps-3">Classroom Name</th>
+                                <th class="ps-3">Classroom &amp; Code</th>
                                 <th>Instructor / Creator</th>
                                 <th>Enrolled Students</th>
                                 <th>Status</th>
@@ -455,30 +541,36 @@
                         </thead>
                         <tbody>
                             {% for c in classrooms_list %}
+                            {% set scount = c.active_students_count() %}
                             <tr>
                                 <td class="ps-3">
-                                    <span class="fw-bold text-white">{{ c.name }}</span>
+                                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                                        <span class="fw-bold text-white">{{ c.name }}</span>
+                                        {% if c.room_code %}
+                                        <span class="badge bg-dark border border-secondary text-info font-monospace">{{ c.room_code }}</span>
+                                        {% endif %}
+                                    </div>
                                     {% if c.description %}
-                                    <div class="text-secondary small text-truncate" style="max-width: 260px;">{{ c.description }}</div>
+                                    <div class="text-secondary small text-truncate" style="max-width: 280px;">{{ c.description }}</div>
                                     {% endif %}
                                 </td>
-                                <td>
+                                <td class="text-nowrap">
                                     <span class="text-white">{{ c.staff.full_name or c.staff.username if c.staff else 'Faculty ID #' ~ c.staff_id }}</span>
                                 </td>
-                                <td>
-                                    <span class="badge bg-dark border border-secondary text-info">
-                                        {{ c.active_students_count() }} Students
+                                <td class="text-nowrap">
+                                    <span class="badge bg-dark border border-secondary text-info px-2 py-1">
+                                        {{ scount }} {{ 'Student' if scount == 1 else 'Students' }}
                                     </span>
                                 </td>
-                                <td>
+                                <td class="text-nowrap">
                                     {% if c.status == 'active' %}
-                                    <span class="badge bg-success-subtle text-success fw-bold">Active</span>
+                                    <span class="badge bg-success-subtle text-success fw-bold px-2 py-1">Active</span>
                                     {% else %}
-                                    <span class="badge bg-secondary text-light fw-bold">Archived</span>
+                                    <span class="badge bg-secondary text-light fw-bold px-2 py-1">Archived</span>
                                     {% endif %}
                                 </td>
-                                <td class="text-muted small">{{ c.created_at.strftime('%Y-%m-%d') if c.created_at else 'N/A' }}</td>
-                                <td class="text-end pe-3">
+                                <td class="text-muted small text-nowrap">{{ c.created_at.strftime('%Y-%m-%d') if c.created_at else 'N/A' }}</td>
+                                <td class="text-end pe-3 text-nowrap">
                                     <a href="{{ url_for('staff_classroom_detail', classroom_id=c.id) }}" class="btn btn-sm btn-outline-custom" title="View Classroom Roster">
                                         <i class="fas fa-users-viewfinder text-primary me-1"></i>Roster
                                     </a>
@@ -503,10 +595,10 @@
 <!-- 4. Pending Removals & Approvals Modal -->
 <div class="modal fade" id="pendingRemovalsModal" tabindex="-1" aria-labelledby="pendingRemovalsModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-xl">
-        <div class="modal-content glass-card border-0" style="background: var(--bg-card) !important;">
+        <div class="modal-content border-0">
             <div class="modal-header border-bottom" style="border-color: var(--border-subtle) !important;">
-                <div class="d-flex align-items-center gap-2">
-                    <div class="stat-icon position-static d-inline-flex" style="background: rgba(245, 158, 11, 0.15); color: #fbbf24; width: 38px; height: 38px;">
+                <div class="d-flex align-items-center gap-3">
+                    <div class="stat-icon position-static d-inline-flex" style="background: rgba(245, 158, 11, 0.15); color: #fbbf24; width: 40px; height: 40px;">
                         <i class="fas fa-user-clock"></i>
                     </div>
                     <div>
@@ -516,10 +608,10 @@
                 </div>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
-            <div class="modal-body p-4">
+            <div class="modal-body">
                 <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-                    <input type="text" class="form-control form-control-sm w-auto flex-grow-1" id="removalModalSearch" placeholder="🔍 Search requests by student, faculty, or classroom..." onkeyup="filterAdminModalTable('removalModalSearch', 'removalModalTable')">
-                    <a href="{{ url_for('admin_removal_requests') }}" class="btn btn-sm btn-outline-custom">
+                    <input type="text" class="form-control form-control-sm flex-grow-1" style="min-width: 220px;" id="removalModalSearch" placeholder="🔍 Search requests by student, faculty, or classroom..." onkeyup="filterAdminModalTable('removalModalSearch', 'removalModalTable')">
+                    <a href="{{ url_for('admin_removal_requests') }}" class="btn btn-sm btn-outline-custom text-nowrap">
                         <i class="fas fa-list me-1"></i>View Full Historical Log
                     </a>
                 </div>
@@ -541,15 +633,23 @@
                             <tr>
                                 <td class="ps-3 text-muted small">{{ req.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
                                 <td>
+                                    {% if req.staff_member %}
                                     <span class="fw-bold text-white">{{ req.staff_member.full_name or req.staff_member.username }}</span>
                                     <div class="text-muted small">@{{ req.staff_member.username }}</div>
+                                    {% else %}
+                                    <span class="text-muted small">Deleted Staff</span>
+                                    {% endif %}
                                 </td>
                                 <td>
+                                    {% if req.student_member %}
                                     <span class="fw-bold text-white">{{ req.student_member.full_name or req.student_member.username }}</span>
                                     <div class="text-muted small">{{ req.student_member.email }}</div>
+                                    {% else %}
+                                    <span class="text-muted small">Deleted Student</span>
+                                    {% endif %}
                                 </td>
                                 <td>
-                                    <span class="badge bg-dark border border-secondary text-info">{{ req.classroom.name }}</span>
+                                    <span class="badge bg-dark border border-secondary text-info">{{ req.classroom.name if req.classroom else 'Deleted Classroom' }}</span>
                                 </td>
                                 <td>
                                     <span class="text-secondary small fst-italic">"{{ req.reason }}"</span>

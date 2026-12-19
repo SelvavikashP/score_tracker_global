@@ -1,0 +1,97 @@
+{% extends "layout.html" %}
+
+{% block title %}My Profile — Global Score Tracker{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center py-3">
+    <div class="col-12 col-lg-8 col-xl-7">
+        <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-4">
+            <div class="d-flex align-items-center gap-2">
+                <a href="{{ url_for('index') }}" class="btn btn-sm btn-outline-custom" title="Back to Dashboard">
+                    <i class="fas fa-arrow-left"></i>
+                </a>
+                <div>
+                    <h1 class="fw-black mb-0 display-6">My Profile Settings</h1>
+                    <p class="text-secondary small mb-0">Manage your personal details, department, and account ID</p>
+                </div>
+            </div>
+            <a href="{{ url_for('change_password') }}" class="btn btn-sm btn-outline-custom">
+                <i class="fas fa-key text-warning me-1"></i>Change Password
+            </a>
+        </div>
+
+        <div class="glass-card p-4 p-md-5">
+            <!-- Profile Header Banner -->
+            <div class="d-flex align-items-center gap-3 pb-4 mb-4 border-bottom" style="border-color: var(--border-subtle) !important;">
+                <div class="avatar-badge" style="width: 56px; height: 56px; min-width: 56px; font-size: 1.35rem; background: linear-gradient(135deg, #3b82f6, #8b5cf6); color: #fff;">
+                    {{ (user.full_name or user.username)[:2]|upper }}
+                </div>
+                <div>
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                        <h4 class="fw-bold text-white mb-0">{{ user.full_name or user.username }}</h4>
+                        <span class="badge-role badge-role-{{ user.role }}">{{ user.role }}</span>
+                    </div>
+                    <div class="text-secondary small mt-1">
+                        @{{ user.username }} &bull; {{ user.email }}
+                        {% if user.department %} &bull; {{ user.department }}{% endif %}
+                        {% if user.student_identifier %} &bull; ID: <strong>{{ user.student_identifier }}</strong>{% endif %}
+                    </div>
+                </div>
+            </div>
+
+            <form method="POST" action="{{ url_for('edit_profile') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+                <div class="row g-3">
+                    <div class="col-12 col-md-6">
+                        <label for="profileFullName" class="form-label">Full Name <span class="text-danger">*</span></label>
+                        <input type="text" class="form-control" id="profileFullName" name="full_name" value="{{ user.full_name or '' }}" placeholder="e.g. Alex Johnson" required>
+                    </div>
+
+                    <div class="col-12 col-md-6">
+                        <label for="profileUsername" class="form-label">Username <span class="text-danger">*</span></label>
+                        <input type="text" class="form-control" id="profileUsername" name="username" value="{{ user.username or '' }}" placeholder="e.g. alex_j" required>
+                    </div>
+
+                    <div class="col-12">
+                        <label for="profileEmail" class="form-label">Email ID <span class="text-danger">*</span></label>
+                        <input type="email" class="form-control" id="profileEmail" name="email" value="{{ user.email or '' }}" placeholder="name@institution.edu" required>
+                    </div>
+
+                    <div class="col-12 col-md-6">
+                        <label for="profileDept" class="form-label">
+                            Department {% if user.role in ('staff', 'student') %}<span class="text-danger">*</span>{% else %}<span class="text-muted small">(Optional)</span>{% endif %}
+                        </label>
+                        <input type="text" class="form-control" id="profileDept" name="department" value="{{ user.department or '' }}"
+                               placeholder="e.g. Computer Science &amp; Engineering"
+                               {% if user.role in ('staff', 'student') %}required{% endif %}>
+                    </div>
+
+                    <div class="col-12 col-md-6">
+                        <label for="profileIdentifier" class="form-label">
+                            {% if user.role == 'student' %}Student ID / Roll No. <span class="text-danger">*</span>
+                            {% elif user.role == 'staff' %}Staff / Faculty ID <span class="text-danger">*</span>
+                            {% else %}Admin / Employee ID <span class="text-muted small">(Optional)</span>{% endif %}
+                        </label>
+                        <input type="text" class="form-control" id="profileIdentifier" name="student_identifier" value="{{ user.student_identifier or '' }}"
+                               placeholder="{% if user.role == 'student' %}e.g. 2026-CS-042{% elif user.role == 'staff' %}e.g. FAC-CS-108{% else %}e.g. ADM-001{% endif %}"
+                               {% if user.role in ('staff', 'student') %}required{% endif %}>
+                    </div>
+                </div>
+
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-4 pt-3 border-top" style="border-color: var(--border-subtle) !important;">
+                    <div class="text-muted small">
+                        <i class="fas fa-database me-1 text-info"></i>Changes are saved permanently to your account.
+                    </div>
+                    <div class="d-flex gap-2">
+                        <a href="{{ url_for('index') }}" class="btn btn-outline-custom">Cancel</a>
+                        <button type="submit" class="btn btn-primary">
+                            <i class="fas fa-floppy-disk me-1"></i>Save Profile Details
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}

@@ -1,11 +1,20 @@
-import pandas as pd
 import os
 import uuid
-from datetime import datetime, timezone, timedelta, date
+from datetime import datetime, timedelta, date
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 from config import Config
+
+FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r')
+
+
+def sanitize_excel_value(val):
+    """Neutralizes spreadsheet formula injection for string values."""
+    if isinstance(val, str) and val.startswith(FORMULA_PREFIXES):
+        return f"'{val}"
+    return val
+
 
 def ensure_export_dir():
     os.makedirs(Config.EXCEL_EXPORT_DIR, exist_ok=True)
@@ -17,9 +26,13 @@ def ensure_export_dir():
             if os.path.isfile(fpath) and fname.endswith('.xlsx'):
                 file_age = now - datetime.fromtimestamp(os.path.getmtime(fpath))
                 if file_age > timedelta(hours=2):
-                    try: os.remove(fpath)
-                    except: pass
-    except: pass
+                    try:
+                        os.remove(fpath)
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+
 
 def format_date_safe(val, fmt="%Y-%m-%d %H:%M:%S"):
     if not val:
@@ -27,6 +40,14 @@ def format_date_safe(val, fmt="%Y-%m-%d %H:%M:%S"):
     if isinstance(val, (datetime, date)):
         return val.strftime(fmt)
     return str(val)
+
+
+def _write_rows_to_sheet(ws, headers, rows):
+    """Writes header row and list of dicts (or ordered rows) into an openpyxl worksheet."""
+    ws.append(headers)
+    for row in rows:
+        ws.append([sanitize_excel_value(row.get(h, "")) for h in headers])
+
 
 def style_excel_sheet(ws, title_text="Score Tracker Export"):
     """
@@ -75,21 +96,30 @@ def style_excel_sheet(ws, title_text="Score Tracker Export"):
                 max_len = len(val_str)
         ws.column_dimensions[col_letter].width = max(max_len + 4, 12)
 
+
 def generate_classroom_excel(classroom, students_with_profiles):
     """
     Generates a unique, thread-safe Excel spreadsheet for a classroom roster and performance.
     """
     ensure_export_dir()
     file_id = str(uuid.uuid4())[:8]
-    sanitized_name = "".join(c for c in classroom.name if c.isalnum() or c in (' ', '_', '-')).strip()
+    sanitized_name = "".join(c for c in classroom.name if c.isalnum() or c in (' ', '_', '-')).strip() or "classroom"
     filename = f"{sanitized_name}_{file_id}.xlsx"
     file_path = os.path.join(Config.EXCEL_EXPORT_DIR, filename)
 
+    headers = [
+        "Student Name", "Student ID", "Platform", "Handle", "Rating",
+        "Rank", "Global Rank", "Country Rank", "Solved Problems",
+        "Total Contests", "Profile URL", "Last Updated"
+    ]
+
     rows = []
+    platform_groups = {}
+
     for item in students_with_profiles:
         student = item['student']
         profiles = item['profiles']
-        
+
         if not profiles:
             rows.append({
                 "Student Name": student.full_name or student.username,
@@ -108,7 +138,7 @@ def generate_classroom_excel(classroom, students_with_profiles):
         else:
             for p in profiles:
                 updated_str = format_date_safe(p.last_synced_at, "%Y-%m-%d %H:%M")
-                rows.append({
+                row = {
                     "Student Name": student.full_name or student.username,
                     "Student ID": student.student_identifier or "N/A",
                     "Platform": p.platform,
@@ -121,30 +151,25 @@ def generate_classroom_excel(classroom, students_with_profiles):
                     "Total Contests": p.total_contests,
                     "Profile URL": p.profile_url,
                     "Last Updated": updated_str
-                })
+                }
+                rows.append(row)
+                platform_groups.setdefault(p.platform, []).append(row)
 
-    df = pd.DataFrame(rows)
+    wb = openpyxl.Workbook()
+    ws_main = wb.active
+    ws_main.title = "Classroom Roster"
+    _write_rows_to_sheet(ws_main, headers, rows)
 
-    with pd.ExcelWriter(file_path, engine="openpyxl") as writer:
-        if not df.empty:
-            df.to_excel(writer, sheet_name="Classroom Roster", index=False)
-            # Add tabs per platform
-            for plat, group in df.groupby("Platform"):
-                if plat != "None":
-                    sheet_name = str(plat)[:31]
-                    group.to_excel(writer, sheet_name=sheet_name, index=False)
-        else:
-            empty_df = pd.DataFrame(columns=[
-                "Student Name", "Student ID", "Platform", "Handle", "Rating",
-                "Rank", "Global Rank", "Country Rank", "Solved Problems", "Total Contests", "Profile URL", "Last Updated"
-            ])
-            empty_df.to_excel(writer, sheet_name="Classroom Roster", index=False)
+    for plat, group_rows in sorted(platform_groups.items()):
+        if plat and plat != "None":
+            ws_plat = wb.create_sheet(title=str(plat)[:31])
+            _write_rows_to_sheet(ws_plat, headers, group_rows)
 
-    wb = openpyxl.load_workbook(file_path)
     for ws in wb.worksheets:
         style_excel_sheet(ws)
     wb.save(file_path)
     return file_path, filename
+
 
 def generate_student_excel(student, profiles, snapshots):
     """
@@ -152,11 +177,14 @@ def generate_student_excel(student, profiles, snapshots):
     """
     ensure_export_dir()
     file_id = str(uuid.uuid4())[:8]
-    sanitized_name = "".join(c for c in (student.username or student.email) if c.isalnum() or c in (' ', '_', '-')).strip()
+    sanitized_name = "".join(c for c in (student.username or student.email) if c.isalnum() or c in (' ', '_', '-')).strip() or "student"
     filename = f"{sanitized_name}_performance_{file_id}.xlsx"
     file_path = os.path.join(Config.EXCEL_EXPORT_DIR, filename)
 
-    # Current Profiles
+    p_headers = [
+        "Platform", "Handle", "Rating", "Rank", "Global Rank",
+        "Country Rank", "Problems Solved", "Total Contests", "Profile URL", "Last Synced"
+    ]
     p_rows = []
     for p in profiles:
         p_rows.append({
@@ -171,9 +199,11 @@ def generate_student_excel(student, profiles, snapshots):
             "Profile URL": p.profile_url,
             "Last Synced": format_date_safe(p.last_synced_at)
         })
-    df_profiles = pd.DataFrame(p_rows)
 
-    # Historical Snapshots
+    s_headers = [
+        "Date", "Platform", "Rating", "Rating Delta", "Rank",
+        "Problems Solved", "Problems Delta", "Contests", "Contests Delta", "Calculated Score"
+    ]
     s_rows = []
     for s in snapshots:
         s_rows.append({
@@ -188,17 +218,20 @@ def generate_student_excel(student, profiles, snapshots):
             "Contests Delta": s.contests_delta,
             "Calculated Score": s.calculated_score
         })
-    df_snapshots = pd.DataFrame(s_rows)
 
-    with pd.ExcelWriter(file_path, engine="openpyxl") as writer:
-        df_profiles.to_excel(writer, sheet_name="Current Profiles", index=False)
-        df_snapshots.to_excel(writer, sheet_name="Daily Snapshots", index=False)
+    wb = openpyxl.Workbook()
+    ws_profiles = wb.active
+    ws_profiles.title = "Current Profiles"
+    _write_rows_to_sheet(ws_profiles, p_headers, p_rows)
 
-    wb = openpyxl.load_workbook(file_path)
+    ws_snapshots = wb.create_sheet(title="Daily Snapshots")
+    _write_rows_to_sheet(ws_snapshots, s_headers, s_rows)
+
     for ws in wb.worksheets:
         style_excel_sheet(ws)
     wb.save(file_path)
     return file_path, filename
+
 
 def generate_user_directory_excel(users):
     """
@@ -210,6 +243,12 @@ def generate_user_directory_excel(users):
     timestamp_str = datetime.now().strftime("%Y%m%d_%H%M")
     filename = f"User_Directory_Export_{timestamp_str}_{file_id}.xlsx"
     file_path = os.path.join(Config.EXCEL_EXPORT_DIR, filename)
+
+    headers = [
+        "S.No", "User ID", "Full Name", "Username", "Login Email", "Role",
+        "Account Status", "Email Verified", "Must Change Password", "Student / Roll ID",
+        "Account Source", "Password Protection", "Registered On", "Last Login"
+    ]
 
     rows = []
     for idx, u in enumerate(users, start=1):
@@ -230,12 +269,12 @@ def generate_user_directory_excel(users):
             "Last Login": format_date_safe(u.last_login_at)
         })
 
-    df = pd.DataFrame(rows)
-    with pd.ExcelWriter(file_path, engine="openpyxl") as writer:
-        df.to_excel(writer, sheet_name="User Accounts", index=False)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "User Accounts"
+    _write_rows_to_sheet(ws, headers, rows)
 
-    wb = openpyxl.load_workbook(file_path)
-    for ws in wb.worksheets:
-        style_excel_sheet(ws)
+    for sheet in wb.worksheets:
+        style_excel_sheet(sheet)
     wb.save(file_path)
     return file_path, filename

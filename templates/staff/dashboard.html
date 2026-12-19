@@ -7,10 +7,18 @@
     <div class="col-lg-7">
         <span class="badge bg-purple-subtle text-purple mb-1 fw-bold px-3 py-1 rounded-pill" style="background: rgba(139, 92, 246, 0.15); color: #a78bfa;">Staff / Teacher Portal</span>
         <h1 class="fw-black mb-1 display-6">Classroom Management</h1>
-        <p class="text-secondary small mb-0">Welcome back, <strong>{{ staff.full_name or staff.username }}</strong> &bull; Monitor and manage your student cohorts</p>
+        <p class="text-secondary small mb-0">
+            Welcome back, <strong>{{ staff.full_name or staff.username }}</strong>
+            {% if staff.department %} &bull; {{ staff.department }}{% endif %}
+            {% if staff.student_identifier %} &bull; ID: <strong>{{ staff.student_identifier }}</strong>{% endif %}
+            &bull; Monitor and manage your student cohorts
+        </p>
     </div>
     <div class="col-lg-5 text-lg-end">
         <div class="d-flex flex-wrap gap-2 justify-content-lg-end">
+            <a href="{{ url_for('edit_profile') }}" class="btn btn-outline-custom" title="Edit Personal Profile Details">
+                <i class="fas fa-user-pen text-info me-1"></i>Edit Profile
+            </a>
             <button class="btn btn-outline-custom" data-bs-toggle="modal" data-bs-target="#createStudentModal">
                 <i class="fas fa-user-plus text-primary me-1"></i>Provision Student User
             </button>
@@ -20,6 +28,18 @@
         </div>
     </div>
 </div>
+
+{% if not staff.department or not staff.student_identifier %}
+<div class="alert alert-info alert-custom d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2 py-3 px-4 mb-4">
+    <div>
+        <i class="fas fa-id-card me-2 text-info"></i>
+        <strong>Complete Your Staff Profile:</strong> Add your Name, Email ID, Department, and Staff ID so students can verify your classrooms.
+    </div>
+    <a href="{{ url_for('edit_profile') }}" class="btn btn-sm btn-primary text-nowrap">
+        <i class="fas fa-user-pen me-1"></i>Update Profile
+    </a>
+</div>
+{% endif %}
 
 <!-- Interactive Quick Metric Cards -->
 <div class="row g-3 mb-4">
@@ -91,8 +111,13 @@
         <div class="col-12 col-md-6 col-xl-4">
             <div class="glass-card p-4 h-100 d-flex flex-column justify-content-between">
                 <div>
-                    <div class="d-flex justify-content-between align-items-start mb-2">
-                        <h5 class="fw-bold text-white mb-0">{{ c.name }}</h5>
+                    <div class="d-flex justify-content-between align-items-start mb-2 gap-2">
+                        <div>
+                            <h5 class="fw-bold text-white mb-1">{{ c.name }}</h5>
+                            <span class="badge bg-dark border border-secondary text-info font-monospace small">
+                                Code: {{ c.room_code }}
+                            </span>
+                        </div>
                         <span class="badge bg-dark border border-secondary text-info small">
                             {{ c.active_students_count() }} Students
                         </span>
@@ -110,6 +135,14 @@
                         <a href="{{ url_for('staff_classroom_detail', classroom_id=c.id) }}" class="btn btn-sm btn-primary flex-grow-1">
                             <i class="fas fa-users-viewfinder me-1"></i>Manage Roster
                         </a>
+                        <button type="button" class="btn btn-sm btn-outline-custom copy-invite-btn"
+                                title="Copy Room Name, Room Code &amp; Join Link"
+                                data-room-name="{{ c.name }}"
+                                data-room-code="{{ c.room_code }}"
+                                data-join-url="{{ url_for('classroom_join_view', token=c.room_code, _external=True) }}"
+                                onclick="copyClassroomInvite(this)">
+                            <i class="fas fa-share-nodes text-info"></i>
+                        </button>
                         <a href="{{ url_for('staff_classroom_leaderboard', classroom_id=c.id) }}" class="btn btn-sm btn-outline-custom" title="View Classroom Leaderboard">
                             <i class="fas fa-trophy text-warning"></i>
                         </a>
@@ -135,6 +168,89 @@
         </div>
         {% endfor %}
     </div>
+</div>
+
+<!-- Pending Student Join Requests Section -->
+<div class="glass-card p-4 mb-4" id="staffJoinRequestsSection">
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <div>
+            <h5 class="fw-bold text-white mb-0">
+                <i class="fas fa-user-plus text-info me-2"></i>Student Join Requests
+            </h5>
+            <small class="text-secondary">Accept or decline students requesting to join your classrooms by room name, room code, or invite link</small>
+        </div>
+        <div>
+            {% if pending_join_requests_count > 0 %}
+            <span class="badge bg-info text-dark fw-bold px-3 py-1 rounded-pill">{{ pending_join_requests_count }} Pending Join Request{{ 's' if pending_join_requests_count != 1 else '' }}</span>
+            {% else %}
+            <span class="badge bg-success-subtle text-success fw-bold px-3 py-1 rounded-pill"><i class="fas fa-check-circle me-1"></i>No Pending Join Requests</span>
+            {% endif %}
+        </div>
+    </div>
+
+    {% if pending_join_requests and pending_join_requests|length > 0 %}
+    <div class="table-responsive">
+        <table class="table table-custom align-middle mb-0">
+            <thead>
+                <tr>
+                    <th class="ps-3">Requested</th>
+                    <th>Classroom</th>
+                    <th>Student</th>
+                    <th>Note</th>
+                    <th class="text-end pe-3">Decision</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for jr in pending_join_requests %}
+                <tr>
+                    <td class="ps-3 text-muted small">{{ jr.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+                    <td>
+                        <span class="badge bg-dark border border-secondary text-info">{{ jr.classroom.name if jr.classroom else 'Classroom' }}</span>
+                        {% if jr.classroom and jr.classroom.room_code %}
+                        <div class="text-muted small font-monospace">{{ jr.classroom.room_code }}</div>
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% if jr.student %}
+                        <span class="fw-bold text-white">{{ jr.student.full_name or jr.student.username }}</span>
+                        <div class="text-muted small">@{{ jr.student.username }} &bull; {{ jr.student.email }}</div>
+                        {% else %}
+                        <span class="text-muted small">Unknown Student</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        <span class="text-secondary small fst-italic">{{ jr.message or '—' }}</span>
+                    </td>
+                    <td class="text-end pe-3">
+                        <div class="d-inline-flex gap-2">
+                            <form method="POST" action="{{ url_for('staff_handle_join_request', request_id=jr.id) }}" class="d-inline">
+                                <input type="hidden" name="action" value="approve">
+                                <input type="hidden" name="next" value="{{ url_for('staff_dashboard') }}">
+                                <button type="submit" class="btn btn-sm btn-success">
+                                    <i class="fas fa-check me-1"></i>Accept
+                                </button>
+                            </form>
+                            <form method="POST" action="{{ url_for('staff_handle_join_request', request_id=jr.id) }}" class="d-inline">
+                                <input type="hidden" name="action" value="reject">
+                                <input type="hidden" name="next" value="{{ url_for('staff_dashboard') }}">
+                                <button type="submit" class="btn btn-sm btn-outline-custom text-danger">
+                                    <i class="fas fa-times me-1"></i>Decline
+                                </button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="p-4 text-center text-muted border border-dashed rounded-3" style="border-color: var(--border-subtle) !important;">
+        <i class="fas fa-inbox fs-2 text-secondary mb-2 opacity-50"></i>
+        <div class="fw-bold text-white mb-1">No Pending Join Requests</div>
+        <div class="small text-secondary">Share any classroom's Room Name, Room Code, or Invite Link so students can request to join.</div>
+    </div>
+    {% endif %}
 </div>
 
 <!-- Pending Approvals & Removal Requests Section (Scoped to Classroom Creator) -->
@@ -173,11 +289,15 @@
                 <tr>
                     <td class="ps-3 text-muted small">{{ req.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
                     <td>
-                        <span class="badge bg-dark border border-secondary text-info">{{ req.classroom.name }}</span>
+                        <span class="badge bg-dark border border-secondary text-info">{{ req.classroom.name if req.classroom else 'Deleted Classroom' }}</span>
                     </td>
                     <td>
+                        {% if req.student_member %}
                         <span class="fw-bold text-white">{{ req.student_member.full_name or req.student_member.username }}</span>
                         <div class="text-muted small">@{{ req.student_member.username }} &bull; {{ req.student_member.email }}</div>
+                        {% else %}
+                        <span class="text-muted small">Deleted Student</span>
+                        {% endif %}
                     </td>
                     <td>
                         <span class="text-secondary small fst-italic">"{{ req.reason }}"</span>
@@ -220,10 +340,10 @@
 <!-- 1. Enrolled Students Modal -->
 <div class="modal fade" id="staffStudentsModal" tabindex="-1" aria-labelledby="staffStudentsModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-xl">
-        <div class="modal-content glass-card border-0" style="background: var(--bg-card) !important;">
+        <div class="modal-content border-0">
             <div class="modal-header border-bottom" style="border-color: var(--border-subtle) !important;">
-                <div class="d-flex align-items-center gap-2">
-                    <div class="stat-icon position-static d-inline-flex" style="background: rgba(59, 130, 246, 0.15); color: #60a5fa; width: 38px; height: 38px;">
+                <div class="d-flex align-items-center gap-3">
+                    <div class="stat-icon position-static d-inline-flex" style="background: rgba(59, 130, 246, 0.15); color: #60a5fa; width: 40px; height: 40px;">
                         <i class="fas fa-user-graduate"></i>
                     </div>
                     <div>
@@ -233,10 +353,10 @@
                 </div>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
-            <div class="modal-body p-4">
+            <div class="modal-body">
                 <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-                    <input type="text" class="form-control form-control-sm w-auto flex-grow-1" id="staffStudentSearch" placeholder="🔍 Search students by name, username, or email..." onkeyup="filterStaffModalTable('staffStudentSearch', 'staffStudentTable')">
-                    <button class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#createStudentModal">
+                    <input type="text" class="form-control form-control-sm flex-grow-1" style="min-width: 220px;" id="staffStudentSearch" placeholder="🔍 Search students by name, username, or email..." onkeyup="filterStaffModalTable('staffStudentSearch', 'staffStudentTable')">
+                    <button class="btn btn-sm btn-primary text-nowrap" data-bs-toggle="modal" data-bs-target="#createStudentModal">
                         <i class="fas fa-user-plus me-1"></i>Provision New Student
                     </button>
                 </div>
@@ -254,40 +374,43 @@
                         </thead>
                         <tbody>
                             {% for s in students_list %}
+                            {% set pcount = s.platform_profiles_count %}
                             <tr>
-                                <td class="ps-3">
+                                <td class="ps-3 text-nowrap">
                                     <div class="d-flex align-items-center gap-2">
-                                        <div class="rounded-circle d-flex align-items-center justify-content-center fw-bold text-white" style="width: 34px; height: 34px; background: rgba(59, 130, 246, 0.25); border: 1px solid rgba(59, 130, 246, 0.4); font-size: 0.85rem;">
+                                        <div class="rounded-circle flex-shrink-0 d-flex align-items-center justify-content-center fw-bold text-white" style="width: 36px; height: 36px; min-width: 36px; background: rgba(59, 130, 246, 0.25); border: 1px solid rgba(59, 130, 246, 0.4); font-size: 0.82rem;">
                                             {{ (s.full_name or s.username)[:2]|upper }}
                                         </div>
                                         <div>
-                                            <span class="fw-bold text-white">{{ s.full_name or s.username }}</span>
+                                            <div class="fw-bold text-white">{{ s.full_name or s.username }}</div>
                                             <div class="text-muted small">@{{ s.username }}</div>
                                         </div>
                                     </div>
                                 </td>
-                                <td class="text-secondary small">{{ s.email }}</td>
+                                <td class="text-secondary small text-nowrap">{{ s.email }}</td>
                                 <td>
                                     {% set cohorts = student_classrooms_map.get(s.id, []) %}
+                                    <div class="d-flex flex-wrap gap-1">
                                     {% for cname in cohorts %}
-                                    <span class="badge bg-dark border border-secondary text-info me-1">{{ cname }}</span>
+                                    <span class="badge bg-dark border border-secondary text-info">{{ cname }}</span>
                                     {% else %}
                                     <span class="text-muted small">Unassigned</span>
                                     {% endfor %}
+                                    </div>
                                 </td>
-                                <td>
-                                    <span class="badge bg-dark border border-secondary text-purple" style="color: #c084fc;">
-                                        {{ s.platform_profiles.count() if s.platform_profiles else 0 }} Handles
+                                <td class="text-nowrap">
+                                    <span class="badge bg-dark border border-secondary text-purple px-2 py-1" style="color: #c084fc;">
+                                        {{ pcount }} {{ 'Handle' if pcount == 1 else 'Handles' }}
                                     </span>
                                 </td>
-                                <td>
+                                <td class="text-nowrap">
                                     {% if s.is_active %}
-                                    <span class="badge bg-success-subtle text-success fw-bold">Active</span>
+                                    <span class="badge bg-success-subtle text-success fw-bold px-2 py-1">Active</span>
                                     {% else %}
-                                    <span class="badge bg-danger-subtle text-danger fw-bold">Inactive</span>
+                                    <span class="badge bg-danger-subtle text-danger fw-bold px-2 py-1">Inactive</span>
                                     {% endif %}
                                 </td>
-                                <td class="text-end pe-3">
+                                <td class="text-end pe-3 text-nowrap">
                                     <a href="{{ url_for('staff_student_detail', student_id=s.id) }}" class="btn btn-sm btn-outline-custom" title="View Student Performance">
                                         <i class="fas fa-chart-line text-info me-1"></i>Performance
                                     </a>
@@ -312,10 +435,10 @@
 <!-- 2. Tracked Platform Profiles Modal -->
 <div class="modal fade" id="staffProfilesModal" tabindex="-1" aria-labelledby="staffProfilesModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-xl">
-        <div class="modal-content glass-card border-0" style="background: var(--bg-card) !important;">
+        <div class="modal-content border-0">
             <div class="modal-header border-bottom" style="border-color: var(--border-subtle) !important;">
-                <div class="d-flex align-items-center gap-2">
-                    <div class="stat-icon position-static d-inline-flex" style="background: rgba(16, 185, 129, 0.15); color: #34d399; width: 38px; height: 38px;">
+                <div class="d-flex align-items-center gap-3">
+                    <div class="stat-icon position-static d-inline-flex" style="background: rgba(16, 185, 129, 0.15); color: #34d399; width: 40px; height: 40px;">
                         <i class="fas fa-laptop-code"></i>
                     </div>
                     <div>
@@ -325,9 +448,9 @@
                 </div>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
-            <div class="modal-body p-4">
+            <div class="modal-body">
                 <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-                    <input type="text" class="form-control form-control-sm w-auto flex-grow-1" id="staffProfileSearch" placeholder="🔍 Search profiles by handle, student, or platform..." onkeyup="filterStaffModalTable('staffProfileSearch', 'staffProfileTable')">
+                    <input type="text" class="form-control form-control-sm flex-grow-1" id="staffProfileSearch" placeholder="🔍 Search profiles by handle, student, or platform..." onkeyup="filterStaffModalTable('staffProfileSearch', 'staffProfileTable')">
                 </div>
                 <div class="table-responsive" style="max-height: 480px; overflow-y: auto;">
                     <table class="table table-custom align-middle mb-0" id="staffProfileTable">
@@ -345,26 +468,26 @@
                         <tbody>
                             {% for p in profiles_list %}
                             <tr>
-                                <td class="ps-3">
+                                <td class="ps-3 text-nowrap">
                                     <span class="fw-bold text-white">{{ p.user.full_name or p.user.username if p.user else 'Student #' ~ p.user_id }}</span>
                                     <div class="text-muted small">@{{ p.user.username if p.user else '' }}</div>
                                 </td>
-                                <td>
-                                    <span class="badge bg-dark border border-secondary text-info text-capitalize">{{ p.platform }}</span>
+                                <td class="text-nowrap">
+                                    <span class="badge-platform bg-platform-{{ p.platform.lower() }}">{{ p.platform }}</span>
                                 </td>
-                                <td>
+                                <td class="text-nowrap">
                                     <span class="fw-bold text-white">{{ p.handle }}</span>
                                 </td>
-                                <td>
+                                <td class="text-nowrap">
                                     <span class="fw-bold text-success">{{ p.rating }}</span>
                                 </td>
-                                <td>
+                                <td class="text-nowrap">
                                     <span class="text-white">{{ p.recent_problems }}</span>
                                 </td>
-                                <td>
+                                <td class="text-nowrap">
                                     <span class="text-secondary">{{ p.total_contests }}</span>
                                 </td>
-                                <td class="text-end pe-3">
+                                <td class="text-end pe-3 text-nowrap">
                                     <a href="{{ url_for('staff_student_detail', student_id=p.user_id) }}" class="btn btn-sm btn-outline-custom" title="View Student Detail">
                                         <i class="fas fa-chart-simple text-primary"></i>
                                     </a>
@@ -389,7 +512,7 @@
 <!-- 3. Staff Pending Removals Modal -->
 <div class="modal fade" id="staffRemovalsModal" tabindex="-1" aria-labelledby="staffRemovalsModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-xl">
-        <div class="modal-content glass-card border-0" style="background: var(--bg-card) !important;">
+        <div class="modal-content border-0">
             <div class="modal-header border-bottom" style="border-color: var(--border-subtle) !important;">
                 <div class="d-flex align-items-center gap-2">
                     <div class="stat-icon position-static d-inline-flex" style="background: rgba(245, 158, 11, 0.15); color: #fbbf24; width: 38px; height: 38px;">
@@ -420,11 +543,15 @@
                             <tr>
                                 <td class="ps-3 text-muted small">{{ req.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
                                 <td>
-                                    <span class="badge bg-dark border border-secondary text-info">{{ req.classroom.name }}</span>
+                                    <span class="badge bg-dark border border-secondary text-info">{{ req.classroom.name if req.classroom else 'Deleted Classroom' }}</span>
                                 </td>
                                 <td>
+                                    {% if req.student_member %}
                                     <span class="fw-bold text-white">{{ req.student_member.full_name or req.student_member.username }}</span>
                                     <div class="text-muted small">{{ req.student_member.email }}</div>
+                                    {% else %}
+                                    <span class="text-muted small">Deleted Student</span>
+                                    {% endif %}
                                 </td>
                                 <td>
                                     <span class="text-secondary small fst-italic">"{{ req.reason }}"</span>
@@ -475,8 +602,14 @@
             <form method="POST" action="{{ url_for('staff_classroom_create') }}">
                 <div class="modal-body p-4">
                     <div class="mb-3">
-                        <label for="className" class="form-label">Classroom / Batch Name</label>
+                        <label for="className" class="form-label">Classroom / Room Name</label>
                         <input type="text" class="form-control" id="className" name="name" placeholder="e.g. Python Batch 2026-A" required autofocus>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="classCode" class="form-label">Room Code (Optional)</label>
+                        <input type="text" class="form-control text-uppercase font-monospace" id="classCode" name="room_code" maxlength="20" pattern="[A-Za-z0-9_-]{3,20}" placeholder="Leave blank to auto-generate (e.g. PY2026)">
+                        <div class="form-text text-secondary small">Students can search by Room Name, Room Code, or your shared invite link.</div>
                     </div>
 
                     <div class="mb-3">
@@ -486,7 +619,7 @@
                 </div>
                 <div class="modal-footer border-top" style="border-color: var(--border-subtle) !important;">
                     <button type="button" class="btn btn-outline-custom" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-primary">Create &amp; Generate Join Link</button>
+                    <button type="submit" class="btn btn-primary">Create &amp; Generate Room Code</button>
                 </div>
             </form>
         </div>
@@ -566,6 +699,22 @@ function filterStaffModalTable(inputId, tableId) {
     for (let i = 1; i < trs.length; i++) {
         const text = trs[i].innerText.toLowerCase();
         trs[i].style.display = text.includes(filter) ? '' : 'none';
+    }
+}
+
+function copyClassroomInvite(btn) {
+    const name = btn.getAttribute('data-room-name') || '';
+    const code = btn.getAttribute('data-room-code') || '';
+    const url = btn.getAttribute('data-join-url') || '';
+    const text = `Join Classroom: ${name}\nRoom Name: ${name}\nRoom Code: ${code}\nJoin Link: ${url}`;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => {
+            const orig = btn.innerHTML;
+            btn.innerHTML = '<i class="fas fa-check text-success"></i>';
+            setTimeout(() => { btn.innerHTML = orig; }, 1600);
+        });
+    } else {
+        window.prompt('Copy classroom share details:', text);
     }
 }
 </script>

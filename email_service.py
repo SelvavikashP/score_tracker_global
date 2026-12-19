@@ -1,3 +1,4 @@
+import html
 import smtplib
 import ssl
 from email.mime.text import MIMEText
@@ -70,13 +71,13 @@ def _wrap_html_template(badge_text, title_text, main_html, cta_url=None, cta_tex
     """Wraps body HTML in the ScoreTracker dark-glass branded email template."""
     cta_btn = f"""
     <div style="text-align: center; margin: 24px 0 16px 0;">
-        <a href="{cta_url}" style="display: inline-block; background: linear-gradient(135deg, #3b82f6, #2563eb); color: #ffffff !important; text-decoration: none; padding: 12px 28px; border-radius: 10px; font-weight: 700; font-size: 14px; box-shadow: 0 4px 14px rgba(37, 99, 235, 0.4);" target="_blank">
-            {cta_text} &rarr;
+        <a href="{html.escape(str(cta_url), quote=True)}" style="display: inline-block; background: linear-gradient(135deg, #3b82f6, #2563eb); color: #ffffff !important; text-decoration: none; padding: 12px 28px; border-radius: 10px; font-weight: 700; font-size: 14px; box-shadow: 0 4px 14px rgba(37, 99, 235, 0.4);" target="_blank">
+            {html.escape(str(cta_text))} &rarr;
         </a>
     </div>
     """ if cta_url else ""
 
-    extra_footer = f"<br>{footer_note}" if footer_note else ""
+    extra_footer = f"<br>{html.escape(str(footer_note))}" if footer_note else ""
 
     return f"""
     <!DOCTYPE html>
@@ -96,8 +97,8 @@ def _wrap_html_template(badge_text, title_text, main_html, cta_url=None, cta_tex
     <body>
         <div class="container">
             <div class="brand">ScoreTracker<span>.io</span></div>
-            <div class="badge">{badge_text}</div>
-            <h2 style="margin: 0 0 12px 0; font-size: 22px; color: #ffffff;">{title_text}</h2>
+            <div class="badge">{html.escape(str(badge_text))}</div>
+            <h2 style="margin: 0 0 12px 0; font-size: 22px; color: #ffffff;">{html.escape(str(title_text))}</h2>
             {main_html}
             {cta_btn}
             <div class="footer">
@@ -116,10 +117,15 @@ def send_welcome_email(recipient_email, recipient_name, username, role, student_
     role_display = "Student" if role == 'student' else ("Faculty / Staff" if role == 'staff' else "Administrator")
     login_link = login_url or f"{Config.APP_BASE_URL}/login/{role if role in ('student', 'staff', 'admin') else 'student'}"
 
+    safe_name = html.escape(str(recipient_name or username or ''))
+    safe_email = html.escape(str(recipient_email or ''))
+    safe_student_id = html.escape(str(student_identifier or ''))
+    safe_default_pw = html.escape(str(default_password or Config.DEFAULT_STUDENT_PASSWORD or ''))
+
     student_row_html = f"""
     <tr>
         <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Student Roll / ID</td>
-        <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px; font-weight: 600;">{student_identifier}</td>
+        <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px; font-weight: 600;">{safe_student_id}</td>
     </tr>
     """ if (role == 'student' and student_identifier) else ""
 
@@ -127,8 +133,8 @@ def send_welcome_email(recipient_email, recipient_name, username, role, student_
     <div style="background: rgba(245, 158, 11, 0.1); border-left: 3px solid #f59e0b; padding: 14px 18px; border-radius: 8px; margin: 18px 0;">
         <h4 style="margin: 0 0 6px 0; color: #fbbf24; font-size: 14px; font-weight: 700;">Initial Login Credentials:</h4>
         <p style="margin: 0 0 4px 0; color: #cbd5e1; font-size: 13px;">
-            <strong>Registered Email:</strong> <code style="color: #60a5fa;">{recipient_email}</code><br>
-            <strong>Temporary Password:</strong> <code style="color: #fbbf24;">{default_password or Config.DEFAULT_STUDENT_PASSWORD}</code>
+            <strong>Registered Email:</strong> <code style="color: #60a5fa;">{safe_email}</code><br>
+            <strong>Temporary Password:</strong> <code style="color: #fbbf24;">{safe_default_pw}</code>
         </p>
         <p style="margin: 6px 0 0 0; color: #f87171; font-size: 12px; font-weight: 600;">
             <i class="fas fa-exclamation-triangle"></i> Mandatory: You will be required to change your password immediately upon your first sign in.
@@ -143,11 +149,11 @@ def send_welcome_email(recipient_email, recipient_name, username, role, student_
     <table class="info-table">
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Full Name</td>
-            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px; font-weight: 600;">{recipient_name or username}</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px; font-weight: 600;">{safe_name}</td>
         </tr>
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Registered Email</td>
-            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px; font-weight: 600;">{recipient_email}</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px; font-weight: 600;">{safe_email}</td>
         </tr>
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Account Role</td>
@@ -183,9 +189,13 @@ def send_classroom_enrolled_email(student_email, student_name, classroom_name, s
 
     target_url = classroom_url or f"{Config.APP_BASE_URL}/student/dashboard"
 
+    safe_classroom = html.escape(str(classroom_name or ''))
+    safe_staff = html.escape(str(staff_name or ''))
+    safe_default_pw = html.escape(str(default_password or Config.DEFAULT_STUDENT_PASSWORD or ''))
+
     credentials_notice = f"""
     <div style="background: rgba(245, 158, 11, 0.1); border-left: 3px solid #f59e0b; padding: 12px 16px; border-radius: 8px; margin: 16px 0; font-size: 13px; color: #cbd5e1;">
-        <strong>First Time Logging In?</strong> Your temporary password is <code style="color: #fbbf24;">{default_password or Config.DEFAULT_STUDENT_PASSWORD}</code>. You must change your password on first login.
+        <strong>First Time Logging In?</strong> Your temporary password is <code style="color: #fbbf24;">{safe_default_pw}</code>. You must change your password on first login.
     </div>
     """ if is_new_student else """
     <p style="color: #94a3b8; font-size: 13px; margin-top: 12px;">
@@ -195,16 +205,16 @@ def send_classroom_enrolled_email(student_email, student_name, classroom_name, s
 
     body_html = f"""
     <p style="color: #cbd5e1; font-size: 14px; line-height: 1.5; margin-bottom: 16px;">
-        You have been enrolled in the classroom cohort <strong>{classroom_name}</strong> by <strong>{staff_name}</strong>.
+        You have been enrolled in the classroom cohort <strong>{safe_classroom}</strong> by <strong>{safe_staff}</strong>.
     </p>
     <table class="info-table">
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Classroom Name</td>
-            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #60a5fa; font-size: 14px; font-weight: 700;">{classroom_name}</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #60a5fa; font-size: 14px; font-weight: 700;">{safe_classroom}</td>
         </tr>
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Instructor</td>
-            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px; font-weight: 600;">{staff_name}</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px; font-weight: 600;">{safe_staff}</td>
         </tr>
     </table>
     {credentials_notice}
@@ -232,26 +242,31 @@ def send_student_joined_staff_notification_email(staff_email, staff_name, studen
 
     target_url = roster_url or f"{Config.APP_BASE_URL}/staff/dashboard"
 
+    safe_classroom = html.escape(str(classroom_name or ''))
+    safe_student = html.escape(str(student_name or ''))
+    safe_email = html.escape(str(student_email or ''))
+    safe_id = html.escape(str(student_identifier or 'N/A'))
+
     body_html = f"""
     <p style="color: #cbd5e1; font-size: 14px; line-height: 1.5; margin-bottom: 16px;">
-        A student has been enrolled in your classroom cohort <strong>{classroom_name}</strong>.
+        A student has been enrolled in your classroom cohort <strong>{safe_classroom}</strong>.
     </p>
     <table class="info-table">
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Student Name</td>
-            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px; font-weight: 600;">{student_name}</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px; font-weight: 600;">{safe_student}</td>
         </tr>
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Student Email</td>
-            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #60a5fa; font-size: 14px;">{student_email}</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #60a5fa; font-size: 14px;">{safe_email}</td>
         </tr>
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Student ID / Roll</td>
-            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px;">{student_identifier or 'N/A'}</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px;">{safe_id}</td>
         </tr>
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Classroom</td>
-            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #34d399; font-size: 14px; font-weight: 700;">{classroom_name}</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #34d399; font-size: 14px; font-weight: 700;">{safe_classroom}</td>
         </tr>
     </table>
     """
@@ -276,26 +291,31 @@ def send_removal_request_submitted_email(admin_email, staff_name, student_name, 
 
     admin_queue_url = f"{Config.APP_BASE_URL}/admin/dashboard"
 
+    safe_staff = html.escape(str(staff_name or ''))
+    safe_student = html.escape(str(student_name or ''))
+    safe_classroom = html.escape(str(classroom_name or ''))
+    safe_reason = html.escape(str(reason or ''))
+
     body_html = f"""
     <p style="color: #cbd5e1; font-size: 14px; line-height: 1.5; margin-bottom: 16px;">
-        Faculty instructor <strong>{staff_name}</strong> has submitted a student removal request for administrator review.
+        Faculty instructor <strong>{safe_staff}</strong> has submitted a student removal request for administrator review.
     </p>
     <table class="info-table">
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Student</td>
-            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px; font-weight: 600;">{student_name}</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px; font-weight: 600;">{safe_student}</td>
         </tr>
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Classroom</td>
-            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #60a5fa; font-size: 14px; font-weight: 700;">{classroom_name}</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #60a5fa; font-size: 14px; font-weight: 700;">{safe_classroom}</td>
         </tr>
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Requesting Faculty</td>
-            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px;">{staff_name}</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px;">{safe_staff}</td>
         </tr>
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Reason</td>
-            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #f59e0b; font-size: 13px; font-weight: 600;">{reason}</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #f59e0b; font-size: 13px; font-weight: 600;">{safe_reason}</td>
         </tr>
     </table>
     """
@@ -324,18 +344,22 @@ def send_removal_request_decision_email(recipient_email, student_name, classroom
     status_label = "Approved (Removed from Cohort)" if is_approved else "Rejected (Remains in Cohort)"
     status_color = "#ef4444" if is_approved else "#10b981"
 
+    safe_student = html.escape(str(student_name or ''))
+    safe_classroom = html.escape(str(classroom_name or ''))
+    safe_reviewer = html.escape(str(reviewer_name or ''))
+
     body_html = f"""
     <p style="color: #cbd5e1; font-size: 14px; line-height: 1.5; margin-bottom: 16px;">
-        The removal request for student <strong>{student_name}</strong> in classroom <strong>{classroom_name}</strong> has been reviewed by <strong>{reviewer_name}</strong>.
+        The removal request for student <strong>{safe_student}</strong> in classroom <strong>{safe_classroom}</strong> has been reviewed by <strong>{safe_reviewer}</strong>.
     </p>
     <table class="info-table">
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Classroom</td>
-            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px; font-weight: 600;">{classroom_name}</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px; font-weight: 600;">{safe_classroom}</td>
         </tr>
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Student</td>
-            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px;">{student_name}</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px;">{safe_student}</td>
         </tr>
         <tr>
             <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Decision</td>
@@ -363,9 +387,10 @@ def send_password_reset_token_email(recipient_email, recipient_name, reset_url):
     if not recipient_email:
         return False, "No recipient email"
 
+    safe_name = html.escape(str(recipient_name or ''))
     body_html = f"""
     <p style="color: #cbd5e1; font-size: 14px; line-height: 1.5; margin-bottom: 16px;">
-        Hello <strong>{recipient_name}</strong>,<br>
+        Hello <strong>{safe_name}</strong>,<br>
         We received a request to reset your password for your <strong>ScoreTracker.io</strong> account. Click the button below to choose a new password:
     </p>
     <div style="background: rgba(59, 130, 246, 0.08); border-left: 3px solid #3b82f6; padding: 12px 16px; border-radius: 8px; margin: 16px 0; font-size: 13px; color: #cbd5e1;">
@@ -400,9 +425,10 @@ def send_password_reset_notification_email(user_email, user_name):
 
     login_url = f"{Config.APP_BASE_URL}/login"
 
+    safe_name = html.escape(str(user_name or ''))
     body_html = f"""
     <p style="color: #cbd5e1; font-size: 14px; line-height: 1.5; margin-bottom: 16px;">
-        Hello <strong>{user_name}</strong>,<br>
+        Hello <strong>{safe_name}</strong>,<br>
         Your <strong>ScoreTracker.io</strong> portal account password has been successfully updated.
     </p>
     <div style="background: rgba(239, 68, 68, 0.08); border-left: 3px solid #ef4444; padding: 14px 18px; border-radius: 8px; margin: 16px 0; font-size: 13px; color: #cbd5e1;">
@@ -433,9 +459,10 @@ def send_account_status_notification_email(user_email, user_name, is_active):
     status_str = "Activated" if is_active else "Deactivated"
     color = "#10b981" if is_active else "#ef4444"
 
+    safe_name = html.escape(str(user_name or ''))
     body_html = f"""
     <p style="color: #cbd5e1; font-size: 14px; line-height: 1.5; margin-bottom: 16px;">
-        Hello <strong>{user_name}</strong>, your account status on the Global Platform Score Tracker has been <strong style="color: {color};">{status_str.lower()}</strong> by an administrator.
+        Hello <strong>{safe_name}</strong>, your account status on the Global Platform Score Tracker has been <strong style="color: {color};">{status_str.lower()}</strong> by an administrator.
     </p>
     """
 
@@ -448,3 +475,51 @@ Hello {user_name},
 Your account status has been updated to: {status_str}
 """
     return _send_email_payload(user_email, subject, html_content, text_content, log_tag="ACCOUNT STATUS NOTICE")
+
+
+# -----------------------------------------------------------------------------
+# 9. New Staff / Student Account Created Notification (Admin Alert)
+# -----------------------------------------------------------------------------
+def send_new_user_admin_notification_email(admin_email, new_user_name, new_user_username, new_user_email, new_user_role, account_source="self_registered", created_by_name=None):
+    """Notifies the portal administrator whenever a new staff or student account is created."""
+    if not admin_email:
+        return False, "No admin email"
+
+    role_display = "Faculty / Staff" if new_user_role == 'staff' else "Student"
+    safe_name = html.escape(str(new_user_name or new_user_username or ''))
+    safe_username = html.escape(str(new_user_username or ''))
+    safe_email = html.escape(str(new_user_email or ''))
+    safe_source = html.escape(str(created_by_name or account_source or 'Self-Registration'))
+
+    admin_users_url = f"{Config.APP_BASE_URL.rstrip('/')}/admin/users"
+    body_html = f"""
+    <p style="color: #cbd5e1; font-size: 14px; line-height: 1.5; margin-bottom: 16px;">
+        A new <strong>{role_display}</strong> account has been registered on the <strong>Global Platform Score Tracker</strong>.
+    </p>
+    <table class="info-table">
+        <tr>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Full Name</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px; font-weight: 600;">{safe_name}</td>
+        </tr>
+        <tr>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Username</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #60a5fa; font-size: 14px;">@{safe_username}</td>
+        </tr>
+        <tr>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Email</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #ffffff; font-size: 14px;">{safe_email}</td>
+        </tr>
+        <tr>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Role</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #34d399; font-size: 14px; font-weight: 700;">{role_display}</td>
+        </tr>
+        <tr>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8; font-size: 13px;">Source / Created By</td>
+            <td style="padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #cbd5e1; font-size: 13px;">{safe_source}</td>
+        </tr>
+    </table>
+    """
+    subject = f"New {role_display} Account Created: @{new_user_username} — ScoreTracker.io"
+    html_content = _wrap_html_template("New Account Alert", f"New {role_display} Registered", body_html, cta_url=admin_users_url, cta_text="View User Directory")
+    text_content = f"New {role_display} account created: {new_user_name} (@{new_user_username}, {new_user_email}) via {created_by_name or account_source}."
+    return _send_email_payload(admin_email, subject, html_content, text_content, log_tag="ADMIN NEW USER ALERT")

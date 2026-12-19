@@ -5,8 +5,10 @@ services:
     region: oregon
     plan: free
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn --workers=2 --bind=0.0.0.0:$PORT app:app
+    startCommand: gunicorn --workers=1 --threads=4 --bind=0.0.0.0:$PORT app:app
     envVars:
+      - key: FLASK_ENV
+        value: production
       - key: SECRET_KEY
         generateValue: true
       - key: PYTHON_VERSION
@@ -16,19 +18,21 @@ services:
       - key: MONGODB_DB
         value: score_tracker
       - key: APP_BASE_URL
-        value: https://score-tracker-z8a8.onrender.com
+        sync: false
       - key: DEFAULT_STUDENT_PASSWORD
         value: Student@123
       - key: ENABLE_DEMO_DATA
         value: "false"
+      - key: ALLOW_PUBLIC_STAFF_SIGNUP
+        value: "false"
       - key: INITIAL_ADMIN_EMAIL
-        value: admin@scoretracker.io
+        value: selvavikashuser@scoretracker.io
       - key: INITIAL_ADMIN_USERNAME
-        value: admin
+        value: selvavikashuser
       - key: INITIAL_ADMIN_PASSWORD
         sync: false
       - key: INITIAL_ADMIN_FULLNAME
-        value: System Administrator
+        value: Super Admin
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT

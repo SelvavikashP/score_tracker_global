@@ -2,10 +2,10 @@ flask
 pymongo>=4.6.0
 dnspython>=2.4.0
 requests
-pandas
 openpyxl
 flask-apscheduler
 python-dotenv
 beautifulsoup4
 gunicorn
 cryptography
+mongomock

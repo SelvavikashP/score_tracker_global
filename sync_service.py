@@ -1,9 +1,10 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from models_mongo import (
     User, PlatformProfile, PerformanceSnapshot, ClassroomMembership,
     get_profiles_col, get_snapshots_col, to_object_id
 )
-from api_utils import fetch_user_data
+from api_utils import fetch_user_data_with_error
 from scoring import compute_profile_score
 from config import Config
 
@@ -31,10 +32,10 @@ def sync_single_platform_profile(profile, force=False):
             }
 
     try:
-        data = fetch_user_data(profile.handle, profile.platform)
+        data, fetch_err = fetch_user_data_with_error(profile.handle, profile.platform)
         if not data:
             profile.sync_status = 'failed'
-            profile.sync_error = 'Platform returned empty or invalid response'
+            profile.sync_error = (fetch_err or 'Platform returned empty or invalid response')[:250]
             profile.last_synced_at = now
             get_profiles_col().update_one(
                 {'_id': to_object_id(profile.id)},
@@ -188,10 +189,11 @@ def sync_classroom_profiles(classroom_id, force=False):
     total_profiles = 0
     synced_profiles = 0
 
-    for s_id in student_ids:
-        res = sync_student_profiles(s_id, force=force)
-        total_profiles += res.get("total", 0)
-        synced_profiles += res.get("synced", 0)
+    max_workers = max(1, min(getattr(Config, 'MAX_CONCURRENT_SYNC_WORKERS', 4), len(student_ids) or 1))
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        for res in executor.map(lambda s_id: sync_student_profiles(s_id, force=force), student_ids):
+            total_profiles += res.get("total", 0)
+            synced_profiles += res.get("synced", 0)
 
     return {
         "classroom_id": str(classroom_id),
@@ -208,11 +210,12 @@ def sync_all_portal_profiles(force=False):
     synced_students = 0
     total_synced_profiles = 0
 
-    for s in active_students:
-        res = sync_student_profiles(s.id, force=force)
-        if res.get("synced", 0) > 0:
-            synced_students += 1
-            total_synced_profiles += res.get("synced", 0)
+    max_workers = max(1, min(getattr(Config, 'MAX_CONCURRENT_SYNC_WORKERS', 4), len(active_students) or 1))
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        for res in executor.map(lambda s: sync_student_profiles(s.id, force=force), active_students):
+            if res.get("synced", 0) > 0:
+                synced_students += 1
+                total_synced_profiles += res.get("synced", 0)
 
     return {
         "active_students": len(active_students),
